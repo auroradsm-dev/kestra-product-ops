@@ -1,6 +1,6 @@
 id: health_check
 namespace: aurora.ops
-description: Runs every check in the catalog through check_endpoint, one at a time (decision 009). Fails once, listing everything broken, if anything is (decision 008).
+description: Runs every check in the catalog through check_endpoint, one at a time (decision 009), plus certificate expiry. Goes red if anything is broken, listing what and why (decisions 008, 011).
 
 tasks:
   - id: each_app
@@ -23,6 +23,48 @@ tasks:
               check: "{{ item.value }}"
               run_id: "{{ execution.id }}"
 
+  # Certificates: Netlify and Cloudflare renew automatically. Under 14 days left means renewal failed.
+  - id: check_ssl
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install --quiet "psycopg[binary]"
+    env:
+      APPS: "{{ yaml(read('catalog.yml')).apps | toJson }}"
+      RUN_ID: "{{ execution.id }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+    script: |
+      import json, os, socket, ssl, psycopg
+      from datetime import datetime, timezone
+
+      WARN_DAYS = 14
+      rows = []
+      for app in json.loads(os.environ["APPS"]):
+          for host in app.get("ssl_hosts", []):
+              try:
+                  ctx = ssl.create_default_context()
+                  with socket.create_connection((host, 443), timeout=10) as sock:
+                      with ctx.wrap_socket(sock, server_hostname=host) as s:
+                          cert = s.getpeercert()
+                  expires = datetime.fromtimestamp(ssl.cert_time_to_seconds(cert["notAfter"]), timezone.utc)
+                  days = (expires - datetime.now(timezone.utc)).days
+                  ok = days >= WARN_DAYS
+                  reason = f"expires in {days} days ({expires:%d %b %Y})"
+              except Exception as e:
+                  ok, reason = False, f"certificate check failed ({type(e).__name__})"
+              print(f"{app['id']} ssl {host}: {'OK' if ok else 'BROKEN'}, {reason}")
+              rows.append((os.environ["RUN_ID"], app["id"], f"ssl {host}", ok, None, None, reason))
+
+      with psycopg.connect(host="kestra_postgres", dbname="monitor",
+                           user="monitor_app", password=os.environ["DB_PASSWORD"]) as conn:
+          with conn.cursor() as cur:
+              cur.executemany(
+                  "INSERT INTO check_results (execution_id, app, check_id, ok, code, ms, reason)"
+                  " VALUES (%s, %s, %s, %s, %s, %s, %s)", rows)
+
   # Ask the database: anything broken in THIS run?
   - id: find_broken
     type: io.kestra.plugin.jdbc.postgresql.Query
@@ -38,6 +80,7 @@ tasks:
     type: io.kestra.plugin.core.execution.Fail
     condition: "{{ outputs.find_broken.size > 0 }}"
     errorMessage: "Broken: {% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }} ({{ r.reason }}). {% endfor %}"
+
 outputs:
   - id: broken
     type: STRING
@@ -53,7 +96,7 @@ triggers:
     type: io.kestra.plugin.core.trigger.McpToolTrigger
     title: Check my apps
     toolName: check-my-apps
-    toolDescription: Aurora's own monitoring for her apps Mypetravel and Geekasong. Use this tool, rather than browsing the websites, whenever she asks if Mypetravel, Geekasong or "my apps" are up, working, slow or down. It runs every check in her catalog (pages, the Ask Claude API, game rooms, response times). If the output "broken" is empty, everything passed; otherwise it lists what is broken and why.
+    toolDescription: Aurora's own monitoring for her apps Mypetravel and Geekasong. Use this tool, rather than browsing the websites, whenever she asks if Mypetravel, Geekasong or "my apps" are up, working, slow or down. It runs every check in her catalog (pages, the Ask Claude API, game rooms, response times, certificate expiry). If the output "broken" is empty, everything passed; otherwise it lists what is broken and why.
     annotations:
       readOnly: false
       destructive: false

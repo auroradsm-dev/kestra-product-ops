@@ -85,3 +85,12 @@ as an output. The alert flow reads it, so one alert carries the reason.
 Why: I want outages visible at a glance in the execution history, not only in the database.
 Finding: the Kestra docs don't say if trigger.outputs is filled for FAILED runs.
 I tested it: it is.
+
+## 012: Certificate alert at 14 days left
+Date: 30 Nov 2026
+Decision: alert when a certificate has fewer than 14 days left.
+Why: Netlify and Cloudflare renew automatically, well before expiry. Under 14 days
+means renewal has failed, and there is still time to fix it.
+Lesson: my monitor caught a real misconfiguration on its first SSL run. The catalog in
+Kestra said "geekasong" while GitHub said "Geekasong": hand edits in two places drift.
+Syncing from GitHub (week 3) fixes that.
