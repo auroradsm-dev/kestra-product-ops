@@ -153,3 +153,12 @@ No hand edits in the UI. The server runs the full Kestra image, like CI.
 Why: hand edits in two places drifted before (decision 012). The slim image only had the
 plugins my Mac had picked up along the way; a fresh server had none, so the first sync
 failed on the Postgres plugin. Full image = same plugins everywhere, no surprises.
+
+## 020: Dead man's switch on healthchecks.io
+Date: 30 Nov 2026
+Decision: after its checks, health_check pings healthchecks.io. No ping for 90 minutes
+(1 hour plus 30 minutes grace) means an email.
+Why: a monitor cannot report its own death. If the server, Docker or Kestra stops,
+my own alerts stop too, and silence looks like "all good". This covers that.
+The ping means "the monitor ran", not "the apps are fine": a broken site still pings,
+and alerts separately.
