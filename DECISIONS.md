@@ -119,3 +119,13 @@ Security from day one: login by SSH key with a passphrase, no password. A firewa
 only ports 22, 80 and 443 open, so Kestra's own port is never exposed.
 Options I considered: smaller plans (1 to 2 GB, too small for Kestra and Postgres),
 Arm plans (not available), staying on the Mac.
+
+## 016: The server is built by an Ansible playbook, not by hand
+Date: 30 Nov 2026
+Decision: infra/ansible/base.yml sets up the server: updates, automatic security
+updates, Docker, my own user, and SSH hardening (no root login, no passwords).
+Why: the server can be rebuilt from the repo in one command. A second run changes
+nothing (changed=0), which proves the server matches the code.
+How I avoided locking myself out: first run without the hardening, proved my own user
+could log in and use sudo, then switched root off and checked root was refused.
+The server's IP stays out of GitHub: inventory.ini is git ignored, an example file is committed.

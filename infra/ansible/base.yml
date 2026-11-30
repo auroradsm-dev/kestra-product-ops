@@ -1,0 +1,63 @@
+# Turns a fresh Ubuntu server into a safe, Docker ready host for Kestra.
+# Safe to run again and again: a second run should change nothing.
+- name: Base setup for kestra-ops
+  hosts: kestra
+  become: true
+  vars:
+    admin_user: aurora
+
+  tasks:
+    - name: Update the package list and upgrade everything
+      ansible.builtin.apt:
+        update_cache: true
+        upgrade: safe
+        cache_valid_time: 3600
+
+    - name: Install automatic security updates, Docker and the compose plugin
+      ansible.builtin.apt:
+        name: [unattended-upgrades, docker.io, docker-compose-v2]
+        state: present
+
+    - name: Docker starts on boot
+      ansible.builtin.service:
+        name: docker
+        state: started
+        enabled: true
+
+    - name: Create my own user
+      ansible.builtin.user:
+        name: "{{ admin_user }}"
+        groups: [sudo, docker]
+        append: true
+        shell: /bin/bash
+
+    - name: Let my user log in with my Mac's key
+      ansible.posix.authorized_key:
+        user: "{{ admin_user }}"
+        key: "{{ lookup('file', '~/.ssh/hetzner.pub') }}"
+
+    - name: My user can use sudo without a password (login is by key only)
+      ansible.builtin.copy:
+        dest: "/etc/sudoers.d/{{ admin_user }}"
+        content: "{{ admin_user }} ALL=(ALL) NOPASSWD:ALL\n"
+        mode: "0440"
+        validate: "visudo -cf %s"
+
+    # Named 00 so it wins: SSH uses the FIRST value it finds, and Hetzner's
+    # own 50-cloud-init.conf may switch passwords back on.
+    - name: SSH hardening, no root login, no passwords
+      ansible.builtin.copy:
+        dest: /etc/ssh/sshd_config.d/00-hardening.conf
+        content: |
+          PermitRootLogin no
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+        mode: "0644"
+      tags: [harden]
+      notify: Restart ssh
+
+  handlers:
+    - name: Restart ssh
+      ansible.builtin.service:
+        name: ssh
+        state: restarted
