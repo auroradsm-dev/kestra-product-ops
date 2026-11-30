@@ -162,3 +162,14 @@ Why: a monitor cannot report its own death. If the server, Docker or Kestra stop
 my own alerts stop too, and silence looks like "all good". This covers that.
 The ping means "the monitor ran", not "the apps are fine": a broken site still pings,
 and alerts separately.
+
+## 021: The server pulls from GitHub every 15 minutes
+Date: 30 Nov 2026
+Decision: deploy_from_github runs every 15 minutes and applies changes. A failed deploy alerts me.
+Options I considered: a GitHub webhook (deploys within seconds, cleaner history, event driven),
+or both (webhook plus a nightly safety net).
+Why: small environment, few gaps, one developer: me. Waiting up to 15 minutes costs nothing,
+nothing new is opened to the internet, and it catches up by itself if the server was down.
+Risk I accept, and how: whoever can push to my repo can run code on my server, so my
+GitHub account has two factor authentication.
+What would change my mind: more people pushing, or deploys that need to land within seconds.

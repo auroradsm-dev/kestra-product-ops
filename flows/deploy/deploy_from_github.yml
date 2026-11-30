@@ -32,3 +32,10 @@ tasks:
     gitDirectory: flows/alerts
     targetNamespace: aurora.alerts
     dryRun: "{{ inputs.dry_run }}"
+
+triggers:
+  - id: every_15_minutes
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "*/15 * * * *"
+    inputs:
+      dry_run: false
