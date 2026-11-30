@@ -173,3 +173,15 @@ nothing new is opened to the internet, and it catches up by itself if the server
 Risk I accept, and how: whoever can push to my repo can run code on my server, so my
 GitHub account has two factor authentication.
 What would change my mind: more people pushing, or deploys that need to land within seconds.
+
+## 022: Change Watch and PM workflows first; pipeline and triage paused
+Date: 30 Nov 2026
+Decision: next is Change Watch, then the PM workflows (Market Watch, Voice of the Customer,
+weekly report, PRD Evidence Pack). The release pipeline, incident triage and release notes
+are paused together.
+Why: with no users, the pipeline is mostly convenience; I deploy rarely and the hourly checks
+catch a bad deploy. Triage's best feature (linking a failure to the deploy that caused it)
+needs the pipeline's deploy records, so it waits too. Change Watch protects against the real
+product risk (stale travel rules), and the PM workflows show how I work as a product manager.
+Trade off I accept: deploys stay manual. Change Watch ends at a pull request I merge and deploy myself.
+What would change my mind: frequent deploys, or real users who would notice a broken hour.
