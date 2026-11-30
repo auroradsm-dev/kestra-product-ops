@@ -1,46 +1,40 @@
-# One entry per app. Every ops and PM flow reads this file.
-# Adding an app means adding an entry here, not editing flows.
-apps:
-  - id: mypetravel
-    name: Mypetravel
-    checks:
-      - id: site
-        url: https://mypetravel.com
-        method: GET
-        expect_status: 200
-        expect_text: "My Pet Travel"   # catches a 200 that serves a blank page
-        max_ms: 2000
-      - id: ask_claude_api
-        url: https://mypetravel-api.fridaynight.workers.dev/chat
-        method: POST
-        headers:
-          Origin: https://mypetravel.com
-        expect_status: 401          # the API must refuse strangers
-    ssl_hosts: [mypetravel.com]
-    deploy:
-      repo: auroradsm-dev/mypettravel
-      platform: netlify
-    status_pages: [netlify, cloudflare, supabase]
-    has_user_data: true             # gets nightly backups
+id: health_check
+namespace: aurora.ops
+description: Runs every check in the catalog through check_endpoint, one at a time (decision 009). Fails once, listing everything broken, if anything is (decision 008).
 
-  - id: geekasong
-    name: Geekasong
-    checks:
-      - id: site
-        url: https://geekasong.com
-        method: GET
-        expect_status: 200
-        expect_text: "geekasong"
-        max_ms: 1500
-      - id: rooms
-        url: https://geekasong.com/parties/main/kestra-healthcheck
-        method: GET
-        expect_status: 404           # a room answering plain HTTP
-        expect_text: "Not implemented"
-        max_ms: 1500
-    ssl_hosts: [geekasong.com]
-    deploy:
-      repo: auroradsm-dev/geekasong
-      platform: cloudflare
-    status_pages: [cloudflare, deezer]
-    has_user_data: false            # game rooms are temporary, nothing to back up
+tasks:
+  - id: each_app
+    type: io.kestra.plugin.core.flow.Loop
+    values: "{{ yaml(read('catalog.yml')).apps }}"
+    concurrencyLimit: 1
+    tasks:
+      - id: each_check
+        type: io.kestra.plugin.core.flow.Loop
+        values: "{{ fromJson(item.value).checks }}"
+        concurrencyLimit: 1
+        tasks:
+          - id: run_check
+            type: io.kestra.plugin.core.flow.Subflow
+            namespace: aurora.ops
+            flowId: check_endpoint
+            wait: true
+            inputs:
+              app: "{{ fromJson(item.parent.value).id }}"
+              check: "{{ item.value }}"
+              run_id: "{{ execution.id }}"
+
+  # Ask the database: anything broken in THIS run?
+  - id: find_broken
+    type: io.kestra.plugin.jdbc.postgresql.Query
+    url: jdbc:postgresql://kestra_postgres:5432/monitor
+    username: monitor_app
+    password: "{{ secret('MONITOR_DB_PASSWORD') }}"
+    sql: >
+      SELECT app, check_id, reason FROM check_results
+      WHERE execution_id = '{{ execution.id }}' AND NOT ok ORDER BY id
+    fetchType: FETCH
+
+  - id: alert_if_broken
+    type: io.kestra.plugin.core.execution.Fail
+    condition: "{{ outputs.find_broken.size > 0 }}"
+    errorMessage: "Broken: {% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }} ({{ r.reason }}). {% endfor %}"
