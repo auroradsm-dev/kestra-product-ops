@@ -129,3 +129,9 @@ nothing (changed=0), which proves the server matches the code.
 How I avoided locking myself out: first run without the hardening, proved my own user
 could log in and use sudo, then switched root off and checked root was refused.
 The server's IP stays out of GitHub: inventory.ini is git ignored, an example file is committed.
+
+## 017: Kestra will live at ops.geekasong.com
+Date: 30 Nov 2026
+Decision: Kestra is reached at ops.geekasong.com, DNS on Cloudflare, proxy off for now.
+Why: Cloudflare DNS is quick and free, and HTTPS certificates work smoothly with it.
+The address reveals nothing beyond a login page.
