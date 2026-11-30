@@ -65,6 +65,16 @@ tasks:
                   "INSERT INTO check_results (execution_id, app, check_id, ok, code, ms, reason)"
                   " VALUES (%s, %s, %s, %s, %s, %s, %s)", rows)
 
+  # Dead man's switch: proves the monitor ran. If these pings stop, healthchecks.io emails me.
+  - id: ping_dead_mans_switch
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{ secret('HEALTHCHECKS_URL') }}"
+    method: GET
+    retry:
+      type: constant
+      interval: PT10S
+      maxAttempts: 3
+
   # Ask the database: anything broken in THIS run?
   - id: find_broken
     type: io.kestra.plugin.jdbc.postgresql.Query
