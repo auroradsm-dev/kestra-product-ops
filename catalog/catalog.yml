@@ -16,6 +16,12 @@ apps:
         headers:
           Origin: https://mypetravel.com
         expect_status: 401          # the API must refuse strangers
+      - id: db_heartbeat
+        url: https://mypetravel-api.fridaynight.workers.dev/health
+        method: GET
+        expect_status: 200          # 503 means the Supabase guard stopped pinging
+        expect_text: "fresh"
+        max_ms: 3000
     ssl_hosts: [mypetravel.com]
     deploy:
       repo: auroradsm-dev/mypettravel

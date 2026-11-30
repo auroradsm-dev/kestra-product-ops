@@ -94,3 +94,10 @@ means renewal has failed, and there is still time to fix it.
 Lesson: my monitor caught a real misconfiguration on its first SSL run. The catalog in
 Kestra said "geekasong" while GitHub said "Geekasong": hand edits in two places drift.
 Syncing from GitHub (week 3) fixes that.
+
+## 013: Database guard is checked through a /health endpoint
+Date: 30 Nov 2026
+Decision: the Mypetravel Worker has a /health endpoint that answers "heartbeat fresh" (200)
+or "heartbeat stale" (503). The catalog checks it like any other page.
+Why: no database keys in Kestra or the catalog; a /health endpoint is a standard pattern
+other tools can use too; and it reuses the whole check, store and alert chain for free.
