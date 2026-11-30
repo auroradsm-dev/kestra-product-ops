@@ -101,3 +101,10 @@ Decision: the Mypetravel Worker has a /health endpoint that answers "heartbeat f
 or "heartbeat stale" (503). The catalog checks it like any other page.
 Why: no database keys in Kestra or the catalog; a /health endpoint is a standard pattern
 other tools can use too; and it reuses the whole check, store and alert chain for free.
+
+## 014: Backups parked until there are real users
+Date: 30 Nov 2026
+Decision: no backups or restore drills for now.
+Why: no traffic, no marketing, no user data worth protecting. Building it now would be for show.
+What would change my mind: the first real users, or starting to market Mypetravel.
+Trade off I accept: a strong portfolio piece waits.
