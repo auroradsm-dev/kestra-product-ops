@@ -1,14 +1,61 @@
-cd ~/kestra-product-ops
-pbpaste > flows/ops/check_endpoint.yml
-head -3 flows/ops/check_endpoint.yml
-cat >> DECISIONS.md <<'EOF'
+id: check_endpoint
+namespace: aurora.ops
+description: Runs ONE check from the catalog and reports the result. Never fails on a broken site, it reports ok false with a reason (decision 008).
 
-## 008: A failing check reports, it does not fail
-Date: 30 Nov 2026
-Decision: check_endpoint always succeeds and returns ok true or false, with a reason.
-The parent flow sends one alert listing everything that is broken.
-Why: one alert per run instead of one per broken check, and every result is kept as data
-for uptime figures and triage later.
-Trade off I accept: the parent needs one extra step to decide if anything is broken.
-EOF
-git add -A && git commit -m "check_endpoint subflow: status, text and speed in one check; decision 008" && git push
+inputs:
+  - id: app
+    type: STRING
+  - id: check
+    type: JSON
+    description: One check entry from catalog.yml (url, method, expect_status, expect_text, max_ms, headers)
+
+tasks:
+  - id: run_check
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install --quiet requests kestra
+    env:
+      CHECK: "{{ inputs.check | toJson }}"
+    script: |
+      import json, os, time, requests
+      from kestra import Kestra
+
+      c = json.loads(os.environ["CHECK"])
+      reasons = []
+      code = ms = None
+      start = time.perf_counter()
+      try:
+          r = requests.request(c.get("method", "GET"), c["url"],
+                               headers=c.get("headers") or {}, timeout=10)
+          ms = round((time.perf_counter() - start) * 1000)
+          code = r.status_code
+          if code != c["expect_status"]:
+              reasons.append(f"status {code}, expected {c['expect_status']}")
+          if c.get("expect_text") and c["expect_text"] not in r.text:
+              reasons.append(f"text '{c['expect_text']}' not found")
+          if c.get("max_ms") and ms > c["max_ms"]:
+              reasons.append(f"{ms} ms, limit {c['max_ms']} ms")
+      except requests.RequestException as e:
+          reasons.append(f"no response ({type(e).__name__})")
+
+      ok = not reasons
+      reason = "; ".join(reasons) or "ok"
+      print(f"{c['id']}: {'OK' if ok else 'BROKEN'} ({reason}), {code}, {ms} ms")
+      Kestra.outputs({"ok": ok, "code": code, "ms": ms, "reason": reason})
+
+outputs:
+  - id: ok
+    type: BOOL
+    value: "{{ outputs.run_check.vars.ok }}"
+  - id: reason
+    type: STRING
+    value: "{{ outputs.run_check.vars.reason }}"
+  - id: code
+    type: STRING
+    value: "{{ outputs.run_check.vars.code }}"
+  - id: ms
+    type: STRING
+    value: "{{ outputs.run_check.vars.ms }}"
