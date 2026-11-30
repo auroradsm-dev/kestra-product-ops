@@ -1,0 +1,34 @@
+id: deploy_from_github
+namespace: aurora.deploy
+description: Pulls flows and the catalog from GitHub into Kestra. GitHub is the source of truth, no hand edits in the UI (decision 019). Run with dry_run first to see what would change.
+
+inputs:
+  - id: dry_run
+    type: BOOL
+    defaults: true
+    description: true = only show what would change. false = apply it.
+
+tasks:
+  - id: sync_catalog
+    type: io.kestra.plugin.git.SyncNamespaceFiles
+    url: https://github.com/auroradsm-dev/kestra-product-ops
+    branch: main
+    gitDirectory: catalog
+    namespace: aurora.ops
+    dryRun: "{{ inputs.dry_run }}"
+
+  - id: sync_ops_flows
+    type: io.kestra.plugin.git.SyncFlows
+    url: https://github.com/auroradsm-dev/kestra-product-ops
+    branch: main
+    gitDirectory: flows/ops
+    targetNamespace: aurora.ops
+    dryRun: "{{ inputs.dry_run }}"
+
+  - id: sync_alert_flows
+    type: io.kestra.plugin.git.SyncFlows
+    url: https://github.com/auroradsm-dev/kestra-product-ops
+    branch: main
+    gitDirectory: flows/alerts
+    targetNamespace: aurora.alerts
+    dryRun: "{{ inputs.dry_run }}"
