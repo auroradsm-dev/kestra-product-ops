@@ -1,6 +1,6 @@
 id: check_endpoint
 namespace: aurora.ops
-description: Runs ONE check from the catalog and reports the result. Never fails on a broken site, it reports ok false with a reason (decision 008).
+description: Runs ONE check from the catalog, reports the result (decision 008) and stores it in the monitor database with parameters, never pasted into SQL (decision 010).
 
 inputs:
   - id: app
@@ -8,19 +8,27 @@ inputs:
   - id: check
     type: JSON
     description: One check entry from catalog.yml (url, method, expect_status, expect_text, max_ms, headers)
+  - id: run_id
+    type: STRING
+    required: false
+    description: The health_check run this belongs to. Empty when run on its own.
 
 tasks:
   - id: run_check
     type: io.kestra.plugin.scripts.python.Script
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default   # so this container can reach Postgres
     containerImage: python:3.13-slim
     beforeCommands:
-      - pip install --quiet requests kestra
+      - pip install --quiet requests kestra "psycopg[binary]"
     env:
       CHECK: "{{ inputs.check | toJson }}"
+      APP: "{{ inputs.app }}"
+      RUN_ID: "{{ inputs.run_id ?? execution.id }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
     script: |
-      import json, os, time, requests
+      import json, os, time, requests, psycopg
       from kestra import Kestra
 
       c = json.loads(os.environ["CHECK"])
@@ -44,6 +52,15 @@ tasks:
       ok = not reasons
       reason = "; ".join(reasons) or "ok"
       print(f"{c['id']}: {'OK' if ok else 'BROKEN'} ({reason}), {code}, {ms} ms")
+
+      # Values travel as parameters (%s), separately from the SQL text.
+      with psycopg.connect(host="kestra_postgres", dbname="monitor",
+                           user="monitor_app", password=os.environ["DB_PASSWORD"]) as conn:
+          conn.execute(
+              "INSERT INTO check_results (execution_id, app, check_id, ok, code, ms, reason)"
+              " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+              (os.environ["RUN_ID"], os.environ["APP"], c["id"], ok, code, ms, reason))
+
       Kestra.outputs({"ok": ok, "code": code, "ms": ms, "reason": reason})
 
 outputs:

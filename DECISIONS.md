@@ -68,3 +68,12 @@ Decision: health_check runs the checks one at a time.
 Why: less pressure on the machine, lower risk of failures caused by the monitor itself,
 and timings are not skewed by checks competing for the machine.
 Trade off I accept: a run takes about 20 seconds instead of 5. Fine for an hourly check.
+
+## 010: Results database: limited user, values as parameters
+Date: 30 Nov 2026
+Decision: check results go into a separate monitor database. The flows use a user
+that can only add and read results. Values are sent as parameters, never pasted into SQL.
+Why: a broken or hijacked flow cannot touch Kestra's own data, and a quote mark in a
+result cannot break or inject into a query.
+Also: if storing a result fails, the check fails. A monitor that silently stops
+recording is worse than one that complains.
