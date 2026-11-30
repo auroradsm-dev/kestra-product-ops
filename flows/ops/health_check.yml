@@ -84,7 +84,7 @@ tasks:
 outputs:
   - id: broken
     type: STRING
-    value: "{% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }}: {{ r.reason }}. {% endfor %}"
+    value: "{% if outputs.find_broken.size == 0 %}Nothing broken{% else %}{% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }}: {{ r.reason }}. {% endfor %}{% endif %}"
 
 triggers:
   - id: every_hour
@@ -96,7 +96,7 @@ triggers:
     type: io.kestra.plugin.core.trigger.McpToolTrigger
     title: Check my apps
     toolName: check-my-apps
-    toolDescription: Aurora's own monitoring for her apps Mypetravel and Geekasong. Use this tool, rather than browsing the websites, whenever she asks if Mypetravel, Geekasong or "my apps" are up, working, slow or down. It runs every check in her catalog (pages, the Ask Claude API, game rooms, response times, certificate expiry). If the output "broken" is empty, everything passed; otherwise it lists what is broken and why.
+    toolDescription: Aurora's own monitoring for her apps Mypetravel and Geekasong. Use this tool, rather than browsing the websites, whenever she asks if Mypetravel, Geekasong or "my apps" are up, working, slow or down. It runs every check in her catalog (pages, the Ask Claude API, game rooms, response times, certificate expiry). If the output "broken" says Nothing broken, everything passed; otherwise it lists what is broken and why.
     annotations:
       readOnly: false
       destructive: false
