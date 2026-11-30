@@ -135,3 +135,13 @@ Date: 30 Nov 2026
 Decision: Kestra is reached at ops.geekasong.com, DNS on Cloudflare, proxy off for now.
 Why: Cloudflare DNS is quick and free, and HTTPS certificates work smoothly with it.
 The address reveals nothing beyond a login page.
+
+## 018: Kestra runs on the server behind Caddy, secrets from my Mac
+Date: 30 Nov 2026
+Decision: infra/ansible/kestra.yml installs Kestra, Postgres and Caddy on the server.
+Caddy gets the HTTPS certificate for ops.geekasong.com and is the only way in;
+Kestra's own port is never published.
+Secrets: generated fresh for the server, kept in ~/.kestra-ops/server.env on my Mac,
+copied by Ansible to a root only file. They never go into Git. The server only gets
+the secrets it needs (Gemini, ntfy, monitor database); Tavily and OpenAI stay local.
+The monitor database builds itself the first time Postgres starts, from db/monitor.sql.

@@ -1,0 +1,39 @@
+# Puts Kestra, Postgres and Caddy (HTTPS) on the server. Run after base.yml.
+- name: Kestra on kestra-ops
+  hosts: kestra
+  become: true
+  vars:
+    app_dir: /opt/kestra
+    repo: "{{ playbook_dir }}/../.."
+
+  tasks:
+    - name: Folders for Kestra and its working files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0750"
+      loop: ["{{ app_dir }}", "{{ app_dir }}/initdb", /tmp/kestra-wd]
+
+    - name: Copy the setup files from the repo
+      ansible.builtin.copy:
+        src: "{{ repo }}/{{ item.src }}"
+        dest: "{{ app_dir }}/{{ item.dest }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { src: infra/kestra/docker-compose.yml, dest: docker-compose.yml, mode: "0640" }
+        - { src: infra/kestra/Caddyfile, dest: Caddyfile, mode: "0640" }
+        - { src: infra/kestra/initdb/01-monitor.sh, dest: initdb/01-monitor.sh, mode: "0755" }
+        - { src: db/monitor.sql, dest: monitor.sql, mode: "0644" }
+
+    - name: Copy the secrets from my Mac (never in Git), readable by root only
+      ansible.builtin.copy:
+        src: "{{ lookup('env', 'HOME') }}/.kestra-ops/server.env"
+        dest: "{{ app_dir }}/.env"
+        mode: "0600"
+
+    - name: Start or update everything
+      ansible.builtin.command:
+        cmd: docker compose up -d --remove-orphans
+        chdir: "{{ app_dir }}"
+      register: compose
+      changed_when: "'Started' in compose.stderr or 'Recreated' in compose.stderr or 'Created' in compose.stderr"

@@ -1,0 +1,89 @@
+# Kestra on the server. Every password comes from .env, which never goes into Git.
+# Named kestra-ai so the network is kestra-ai_default, the one the flows' Python tasks join.
+name: kestra-ai
+
+volumes:
+  kestra_postgres_data:
+  kestra_data:
+  caddy_data:
+  caddy_config:
+
+services:
+  kestra_postgres:
+    image: postgres:18
+    restart: unless-stopped
+    volumes:
+      - kestra_postgres_data:/var/lib/postgresql
+      # Run once, on a brand new database: creates the monitor database (decision 010)
+      - ./initdb/01-monitor.sh:/docker-entrypoint-initdb.d/01-monitor.sh:ro
+      - ./monitor.sql:/docker-entrypoint-initdb.d/monitor.sql.inc:ro
+    environment:
+      POSTGRES_DB: kestra
+      POSTGRES_USER: kestra
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      MONITOR_DB_PASSWORD: ${MONITOR_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kestra:
+    image: kestra/kestra:v2.0-slim
+    restart: unless-stopped
+    user: "root"
+    command: server standalone
+    volumes:
+      - kestra_data:/app/storage
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /tmp/kestra-wd:/tmp/kestra-wd
+    environment:
+      SECRET_GEMINI_API_KEY: ${SECRET_GEMINI_API_KEY}
+      SECRET_NTFY_TOPIC: ${SECRET_NTFY_TOPIC}
+      SECRET_MONITOR_DB_PASSWORD: ${SECRET_MONITOR_DB_PASSWORD}
+      KESTRA_CONFIGURATION: |
+        datasources:
+          postgres:
+            url: jdbc:postgresql://kestra_postgres:5432/kestra
+            driverClassName: org.postgresql.Driver
+            username: kestra
+            password: "${POSTGRES_PASSWORD}"
+        kestra:
+          server:
+            basic-auth:
+              username: "${KESTRA_ADMIN_USER}"
+              password: "${KESTRA_ADMIN_PASSWORD}"
+          repository:
+            type: postgres
+          storage:
+            type: local
+            local:
+              basePath: "/app/storage"
+          queue:
+            type: postgres
+          tasks:
+            tmpDir:
+              path: /tmp/kestra-wd/tmp
+          url: https://ops.geekasong.com/
+          ai:
+            type: gemini
+            gemini:
+              model-name: gemini-3.5-flash-lite
+              api-key: "${GEMINI_API_KEY}"
+    # No ports: Kestra is only reachable through Caddy.
+    depends_on:
+      kestra_postgres:
+        condition: service_healthy
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - kestra

@@ -76,4 +76,4 @@ jobs:
       - name: Install Ansible
         run: pip install --quiet ansible
       - name: Check the playbook
-        run: ansible-playbook --syntax-check -i infra/ansible/inventory.example.ini infra/ansible/base.yml
+        run: ansible-playbook --syntax-check -i infra/ansible/inventory.example.ini infra/ansible/base.yml infra/ansible/kestra.yml

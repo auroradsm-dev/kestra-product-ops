@@ -1,0 +1,4 @@
+# Caddy gets and renews the HTTPS certificate by itself, then passes traffic to Kestra.
+ops.geekasong.com {
+	reverse_proxy kestra:8080
+}
