@@ -1,117 +1,106 @@
-# Kestra App Monitor
+# Kestra Product Ops
 
 ![Validate flows](https://github.com/auroradsm-dev/kestra-product-ops/actions/workflows/validate-flows.yml/badge.svg)
 
-Two [Kestra](https://kestra.io) 2.0 flows that watch my live apps, buzz my phone when something is down or slow, and let Claude check my apps on request over MCP.
+**The ops team I don't have, built in [Kestra](https://kestra.io).**
 
-Ask Claude *"is Mypetravel working?"* and it calls my Kestra flow with `app=mypetravel`. Kestra runs only those checks and answers, and every agent call is recorded as an execution I can inspect.
+I'm a product manager who builds and runs her own apps. This repo is the DevOps and product team a solo founder doesn't have: workflows that watch my two live apps, tell me what broke and why, and keep the server they run on honest.
 
-## What it checks
+I make the decisions. AI helps me build and learn. Every decision, with the options I rejected and why, is in [DECISIONS.md](DECISIONS.md).
 
-| App | Check | Healthy answer |
-|---|---|---|
-| [Mypetravel](https://github.com/auroradsm-dev/mypettravel) website | GET the home page, timed | 200, under the response limit |
-| Mypetravel Ask Claude API (Cloudflare Worker) | POST without a login | **401**: the API must refuse strangers |
-| [Geekasong](https://github.com/auroradsm-dev/geekasong) | GET the home page, timed | 200, under the response limit |
+## What it does today
+
+* **Checks my apps every hour.** Pages, an API that must refuse strangers, realtime game rooms, response times, certificate expiry and a database heartbeat.
+* **Stores every result** in Postgres, so "what was uptime last month?" is a query, not a guess.
+* **Sends one alert per run, with the reason.** Not "flow failed", but "site: expected text not found".
+* **Runs on its own server**, built from code with Ansible, behind HTTPS, with only three ports open.
+* **Deploys itself from GitHub** every 15 minutes. No edits in the UI.
+* **Watches itself.** If the monitor goes quiet, an outside service emails me.
+* **Answers Claude.** Ask "are my apps up?" and Claude runs the checks over MCP.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    S["Schedule<br/>every hour<br/>app=all"] --> F
-    A["Claude (MCP)<br/>app=mypetravel"] --> F
-    subgraph mon["namespace aurora.monitoring"]
-        F["check_my_apps<br/>If + Parallel checks<br/>Python timing"]
+    S["Schedule<br/>every hour"] --> H
+    M["Claude<br/>(MCP tool)"] --> H
+    C[("catalog.yml<br/>apps and checks")] -.-> H
+    subgraph ops["namespace aurora.ops"]
+        H["health_check"] -->|one at a time| E["check_endpoint<br/>status, content, speed"]
+        H --> L["check_ssl<br/>certificates"]
+        H --> Q["find_broken<br/>what broke in this run?"]
     end
-    F -->|status output| A
-    F -->|FAILED| T
-    subgraph alerts["namespace aurora.alerts"]
-        T["alert_on_failure<br/>Flow trigger"]
-    end
-    T --> N["ntfy push<br/>to my phone"]
+    E --> DB[("Postgres<br/>check_results")]
+    L --> DB
+    Q --> DB
+    H -->|after the checks| HC["healthchecks.io<br/>dead man's switch"]
+    Q -->|anything broken| A["alert_on_failure<br/>(aurora.alerts)"]
+    A --> P["Phone alert<br/>with the reason"]
+    G["GitHub repo"] -->|every 15 min| D["deploy_from_github<br/>(aurora.deploy)"]
+    D -.->|flows and catalog| ops
 ```
 
-**`check_my_apps`** ([flow](flows/ops/check_my_apps.yml))
-* **Inputs:** `app` (all, mypetravel or geekasong, shown with readable labels) and `max_response_ms` (default 2000). The schedule uses the defaults; people pick from a form; Claude passes them as tool parameters.
-* **Flowable tasks:** a `Parallel` task runs one `If` branch per app, so only the requested apps are checked, side by side. I chose If inside Parallel over a Switch because task ids must be unique in a flow, and a Switch "all" case would have needed duplicated checks.
-* **Retries before failure:** each website check retries 3 times, 30 seconds apart.
-* **Python for response time:** a `python.Script` task runs in a throwaway `python:3.13-slim` container, times each selected site and returns the numbers with `Kestra.outputs()`. A `Fail` task trips if the slowest site is over the limit.
-* **Two triggers:** an hourly `Schedule` and an `McpToolTrigger` that registers the flow as the tool `check-my-apps`, labelled `readOnly`, not `destructive` and `idempotent`.
+**The catalog drives everything.** [`catalog/catalog.yml`](catalog/catalog.yml) lists each app and its checks. Adding an app is a new entry, not a new flow.
 
-**`alert_on_failure`** ([flow](flows/alerts/alert_on_failure.yml))
-* A `Flow` trigger fires whenever any flow in `aurora.monitoring` ends `FAILED` or `WARNING`, and pushes a notification through [ntfy](https://ntfy.sh) with a plain HTTP request.
-* It lives in its own namespace so it can never trigger itself.
-* Any new flow I add to `aurora.monitoring` gets alerting for free, with no alert code inside it.
+**A check reports, it doesn't crash.** [`check_endpoint`](flows/ops/check_endpoint.yml) always finishes and writes `ok` or `not ok` with a reason. The parent [`health_check`](flows/ops/health_check.yml) then asks the database what broke in *this* run and goes red once, with the full list. One alert per run, never one per broken check.
 
-## What I learned building it
+**The alert flow can't trigger itself.** [`alert_on_failure`](flows/alerts/alert_on_failure.yml) lives in its own namespace, watching the others. It reads the failed run's output, so the reason reaches my phone.
 
-* **A 200 can lie.** My first failure test pointed at a missing page on Geekasong, and the check still passed: single page apps answer 200 for every path. Breaking the domain itself (`.invalid`) is what exercised retries and alerts.
-* **Check for the answer you expect, not just "no error".** The Worker check passes on 401 and fails on anything else, including a 200, which would mean the AI endpoint is open to the world.
-* **The tool description decides whether the agent uses your tool.** With a vague description, Claude answered "is Mypetravel working?" by browsing the site and bypassed my monitoring. Saying what the tool is for, when to prefer it, and which `app` value to use fixed the routing.
-* **Agents can only use tools they can reach.** A cloud hosted chat couldn't call a Kestra running on `localhost`; Claude Code on my Mac could.
-* **MCP auth on open source Kestra is Basic auth.** The connection kept falling back to OAuth, which open source Kestra doesn't offer. The access log showed the API answering 401; setting the credentials in Kestra's config (which overrides the setup page) fixed it.
-* **Container convenience has a cost.** The Python timing takes about 0.4 s, but the task takes about 4 s because each run starts a container and installs packages. Fine hourly; at scale you'd bake a custom image.
-* **Per flow alerting doesn't scale.** v1 had an `errors` block inside the flow. v2 moves alerting to a flow that watches the whole namespace, the pattern Kestra's blueprints use.
+## The server
 
-### Where the ntfy topic lives, and who can see it
-
-| Approach | Who can see it |
+| | |
 |---|---|
-| Typed in the flow (v1, first draft) | Anyone who can read the flow, and GitHub if committed |
-| KV store (v1) | Anyone with UI access to the namespace |
-| Open source secret (v2): `SECRET_NTFY_TOPIC` env var, base64, read with `secret()` | Only whoever controls how Kestra is started. Never shown in the UI |
-| Enterprise secrets | A managed store with permissions and an audit log |
+| Host | A small Hetzner server in the EU, billed by the hour |
+| Built by | [`infra/ansible/base.yml`](infra/ansible/base.yml) (updates, Docker, my own user, SSH hardening) and [`infra/ansible/kestra.yml`](infra/ansible/kestra.yml) (Kestra, Postgres, Caddy) |
+| Proof it matches the code | A second playbook run reports `changed=0` |
+| Access | SSH key with a passphrase only, root login off, firewall with ports 22, 80 and 443 |
+| Kestra | Never exposed directly. [Caddy](infra/kestra/Caddyfile) handles HTTPS and is the only way in |
+| Secrets | Generated for the server, kept on my Mac, copied by Ansible to a root only file. Never in Git |
+| Monitor database | Built on first start from [`db/monitor.sql`](db/monitor.sql), with a user that can only add and read results |
 
-## Run it yourself
+## CI
 
-**1. Start Kestra** (Docker Desktop required). Pick your own login (8+ characters with an uppercase letter, a lowercase letter and a digit) and your own ntfy topic:
+Every push runs [two jobs](.github/workflows/validate-flows.yml):
 
-```bash
-docker run --pull=always --rm -it -p 8080:8080 --user=root \
-  --name kestra \
-  -v kestra_data:/app/storage \
-  -v kestra_db:/app/data \
-  -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /tmp:/tmp \
-  -e KESTRA_CONFIGURATION='kestra:
-  server:
-    basic-auth:
-      username: "you@example.com"
-      password: "ChangeMe123"' \
-  -e SECRET_NTFY_TOPIC=$(echo -n 'your-long-random-topic' | base64) \
-  kestra/kestra:latest-slim server local
+* **validate:** checks the catalog makes sense, then starts a throwaway Kestra and validates every flow against it. Kestra 2.0 can only validate against a running server, so CI brings its own.
+* **ansible:** syntax checks both playbooks.
+
+## Repo layout
+
+```
+catalog/        the apps and their checks
+flows/ops/      health checks
+flows/alerts/   alerting, in its own namespace
+flows/deploy/   the GitHub sync
+flows/pm/       product workflows (coming)
+db/             the results database
+infra/ansible/  server setup as code
+infra/kestra/   Kestra, Postgres and Caddy for the server
+DECISIONS.md    every decision, in my own words
 ```
 
-**2. Add both flows.** Open http://localhost:8080, go to Flows, Create, and paste each file from [`flows/`](flows). Swap the URLs for your own apps.
+## Decisions worth reading
 
-**3. Get alerts.** Install the ntfy app and subscribe to your topic.
+* **008:** a failing check reports, it does not fail
+* **010:** results database: least privilege user, values sent as parameters, never pasted into SQL
+* **011:** a broken site is a broken flow, and the alert carries the reason
+* **014:** backups parked until there are real users. Building them now would be for show
+* **016 and 018:** the server is built by code, secrets never in Git
+* **019 and 021:** GitHub is the source of truth, pulled every 15 minutes
 
-**4. Connect an AI client** (optional).
+## What I learned
 
-Claude Code:
+* **A 200 can lie.** A page can load blank and still say OK, so every check looks for real content.
+* **Read the logs before guessing.** My first CI failure was explained on line 39 of the log: Kestra had started, just on a port I wasn't watching.
+* **CI catches what tired eyes don't.** Twice it stopped the wrong file from reaching the repo.
+* **Hand edits in two places drift.** My monitor's first real catch was my own typo, a lowercase letter in the copy inside Kestra. Now GitHub is the only source.
+* **Test the healthy path too.** A change that made broken runs perfect also made healthy runs fail.
+* **Check the docs for your version, not memory.** Kestra 2.0 renamed things (`ForEach` is now `Loop`, `BOOLEAN` is `BOOL`), and a fresh server only has the plugins you install.
+* **A check only protects what it's pointed at.** CI was green while the most important file, the catalog, wasn't covered.
 
-```bash
-claude mcp add --transport http --scope user kestra http://localhost:8080/api/v1/main/mcp/default \
-  --header "Authorization: Basic $(echo -n 'you@example.com:ChangeMe123' | base64)"
-```
+## What's next
 
-Claude Desktop (`claude_desktop_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "kestra": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote", "http://localhost:8080/api/v1/main/mcp/default",
-               "--header", "Authorization:${AUTH_HEADER}"],
-      "env": { "AUTH_HEADER": "Basic <base64 of email:password>" }
-    }
-  }
-}
-```
-
-Then ask: *"Is Mypetravel working?"*
-
-## Limits
-
-This runs on my laptop, so it only monitors while Docker is running. It's a learning project and a working demo of Kestra 2.0 features, not production monitoring.
+1. **Release pipeline:** build, my approval, deploy, verify with the health checks, automatic rollback
+2. **Incident triage:** the alert says not just *what* broke but *why*, and offers a rollback
+3. **Change Watch:** watches the outside world my apps depend on (regulations, supplier APIs) and opens a pull request when something changes
+4. **Product workflows:** competitor watch, customer themes, release notes, a weekly report
