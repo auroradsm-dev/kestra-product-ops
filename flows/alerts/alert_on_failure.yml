@@ -1,6 +1,6 @@
 id: alert_on_failure
 namespace: aurora.alerts
-description: Watches every flow in aurora.monitoring and aurora.ops and pushes an alert to my phone when one fails. Lives outside the namespaces it watches so it can never trigger itself.
+description: Watches every flow in aurora.monitoring and aurora.ops and pushes an alert to my phone when one fails, with the reason when the flow provides one. Lives outside the namespaces it watches so it can never trigger itself.
 
 tasks:
   - id: alert_my_phone
@@ -13,6 +13,7 @@ tasks:
       Priority: high
       Tags: rotating_light
     body: |
+      {{ trigger.outputs.broken ?? 'No details from the flow.' }}
       {{ trigger.namespace }}.{{ trigger.flowId }} ended {{ trigger.state }}
       Execution: {{ trigger.executionId }}
 

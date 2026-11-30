@@ -38,3 +38,7 @@ tasks:
     type: io.kestra.plugin.core.execution.Fail
     condition: "{{ outputs.find_broken.size > 0 }}"
     errorMessage: "Broken: {% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }} ({{ r.reason }}). {% endfor %}"
+outputs:
+  - id: broken
+    type: STRING
+    value: "{% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }}: {{ r.reason }}. {% endfor %}"

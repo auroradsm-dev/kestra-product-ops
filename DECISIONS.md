@@ -77,3 +77,11 @@ Why: a broken or hijacked flow cannot touch Kestra's own data, and a quote mark 
 result cannot break or inject into a query.
 Also: if storing a result fails, the check fails. A monitor that silently stops
 recording is worse than one that complains.
+
+## 011: A broken site is a broken flow
+Date: 30 Nov 2026
+Decision: health_check goes red when any check fails, and publishes what is broken
+as an output. The alert flow reads it, so one alert carries the reason.
+Why: I want outages visible at a glance in the execution history, not only in the database.
+Finding: the Kestra docs don't say if trigger.outputs is filled for FAILED runs.
+I tested it: it is.
