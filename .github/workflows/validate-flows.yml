@@ -4,7 +4,7 @@ name: Validate flows
 
 on:
   push:
-    paths: ["flows/**", ".github/workflows/validate-flows.yml"]
+    paths: ["flows/**", "catalog/**", ".github/workflows/validate-flows.yml"]
   pull_request:
 
 jobs:
@@ -12,6 +12,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+
+      # The catalog drives every flow, so a broken catalog breaks everything. Check it first.
+      - name: Check the catalog
+        run: |
+          pip install --quiet pyyaml
+          python3 - <<'PY'
+          import yaml
+          apps = yaml.safe_load(open("catalog/catalog.yml"))["apps"]
+          for app in apps:
+              assert app.get("id"), f"an app has no id: {app}"
+              assert app.get("checks"), f"{app['id']} has no checks"
+              for c in app["checks"]:
+                  for key in ("id", "url", "expect_status"):
+                      assert key in c, f"{app['id']}: a check is missing {key}"
+          print(f"Catalog OK: {len(apps)} apps, {sum(len(a['checks']) for a in apps)} checks")
+          PY
 
       # A random password for this run only, hidden from the logs.
       - name: Make a throwaway login
