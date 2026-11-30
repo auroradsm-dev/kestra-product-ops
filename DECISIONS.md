@@ -108,3 +108,14 @@ Decision: no backups or restore drills for now.
 Why: no traffic, no marketing, no user data worth protecting. Building it now would be for show.
 What would change my mind: the first real users, or starting to market Mypetravel.
 Trade off I accept: a strong portfolio piece waits.
+
+## 015: Kestra moves to a Hetzner server
+Date: 30 Nov 2026
+Decision: a Hetzner CPX22 in Helsinki (2 vCPU, 4 GB, EU), about 20 euros a month,
+billed by the hour so I can stop any time.
+Why: the monitor only worked while my Mac was awake, so "every hour" was not really true.
+Unlike backups (014), this matters today.
+Security from day one: login by SSH key with a passphrase, no password. A firewall with
+only ports 22, 80 and 443 open, so Kestra's own port is never exposed.
+Options I considered: smaller plans (1 to 2 GB, too small for Kestra and Postgres),
+Arm plans (not available), staying on the Mac.
