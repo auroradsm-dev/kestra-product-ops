@@ -42,3 +42,19 @@ outputs:
   - id: broken
     type: STRING
     value: "{% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }}: {{ r.reason }}. {% endfor %}"
+
+triggers:
+  - id: every_hour
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "@hourly"
+    timezone: Europe/Paris
+
+  - id: as_ai_tool
+    type: io.kestra.plugin.core.trigger.McpToolTrigger
+    title: Check my apps
+    toolName: check-my-apps
+    toolDescription: Aurora's own monitoring for her apps Mypetravel and Geekasong. Use this tool, rather than browsing the websites, whenever she asks if Mypetravel, Geekasong or "my apps" are up, working, slow or down. It runs every check in her catalog (pages, the Ask Claude API, game rooms, response times). If the output "broken" is empty, everything passed; otherwise it lists what is broken and why.
+    annotations:
+      readOnly: false
+      destructive: false
+      idempotent: false
