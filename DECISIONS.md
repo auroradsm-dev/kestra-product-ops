@@ -53,3 +53,11 @@ Side effect I accept: each check wakes a room called kestra-healthcheck.
 No player sees it and it goes back to sleep.
 Lesson: I checked each page's real title before using it as expected text.
 Mypetravel's title is "My Pet Travel", so a guess would have alerted on a healthy site.
+
+## 008: A failing check reports, it does not fail
+Date: 30 Nov 2026
+Decision: check_endpoint always succeeds and returns ok true or false, with a reason.
+The parent flow sends one alert listing everything that is broken.
+Why: one alert per run instead of one per broken check, and every result is kept as data
+for uptime figures and triage later.
+Trade off I accept: the parent needs one extra step to decide if anything is broken.
