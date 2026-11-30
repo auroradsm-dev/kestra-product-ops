@@ -61,3 +61,10 @@ The parent flow sends one alert listing everything that is broken.
 Why: one alert per run instead of one per broken check, and every result is kept as data
 for uptime figures and triage later.
 Trade off I accept: the parent needs one extra step to decide if anything is broken.
+
+## 009: Checks run one after another, not all at once
+Date: 30 Nov 2026
+Decision: health_check runs the checks one at a time.
+Why: less pressure on the machine, lower risk of failures caused by the monitor itself,
+and timings are not skewed by checks competing for the machine.
+Trade off I accept: a run takes about 20 seconds instead of 5. Fine for an hourly check.
