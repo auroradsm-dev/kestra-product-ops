@@ -145,3 +145,11 @@ Secrets: generated fresh for the server, kept in ~/.kestra-ops/server.env on my 
 copied by Ansible to a root only file. They never go into Git. The server only gets
 the secrets it needs (Gemini, ntfy, monitor database); Tavily and OpenAI stay local.
 The monitor database builds itself the first time Postgres starts, from db/monitor.sql.
+
+## 019: GitHub is the source of truth; the server uses the full Kestra image
+Date: 30 Nov 2026
+Decision: deploy_from_github pulls flows and the catalog from GitHub into the server.
+No hand edits in the UI. The server runs the full Kestra image, like CI.
+Why: hand edits in two places drifted before (decision 012). The slim image only had the
+plugins my Mac had picked up along the way; a fresh server had none, so the first sync
+failed on the Postgres plugin. Full image = same plugins everywhere, no surprises.

@@ -29,7 +29,7 @@ services:
       retries: 10
 
   kestra:
-    image: kestra/kestra:v2.0-slim
+    image: kestra/kestra:v2.0
     restart: unless-stopped
     user: "root"
     command: server standalone
