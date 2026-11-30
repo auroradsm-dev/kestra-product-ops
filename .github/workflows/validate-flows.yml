@@ -4,7 +4,7 @@ name: Validate flows
 
 on:
   push:
-    paths: ["flows/**", "catalog/**", ".github/workflows/validate-flows.yml"]
+    paths: ["flows/**", "catalog/**", "infra/**", ".github/workflows/validate-flows.yml"]
   pull_request:
 
 jobs:
@@ -67,3 +67,13 @@ jobs:
       - name: Show Kestra logs if something failed
         if: failure()
         run: docker logs kestra 2>&1 | tail -100
+
+  # The playbook runs against the real server, so a typo must be caught here first.
+  ansible:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Ansible
+        run: pip install --quiet ansible
+      - name: Check the playbook
+        run: ansible-playbook --syntax-check -i infra/ansible/inventory.example.ini infra/ansible/base.yml
