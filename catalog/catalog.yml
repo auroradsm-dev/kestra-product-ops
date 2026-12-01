@@ -73,7 +73,7 @@ watchers:
     rules: [ZA-EU-dog.json, ZA-EU-FI-dog.json]
   - id: za_export_wc
     app: mypetravel
-    url: https://dxp.westerncape.gov.za/agriculture/service/travelling-your-pet
+    url: https://www.westerncape.gov.za/home-page-feature/what-veterinary-health-certificate
     covers: South Africa export certificate (provincial stand in)
     rules: [ZA-EU-dog.json]
   - id: test_fi_fake
