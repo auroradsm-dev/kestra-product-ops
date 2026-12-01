@@ -186,5 +186,8 @@ product risk (stale travel rules), and the PM workflows show how I work as a pro
 Trade off I accept: deploys stay manual. Change Watch ends at a pull request I merge and deploy myself.
 What would change my mind: frequent deploys, or real users who would notice a broken hour.
 Scope: phase 1 covers the routes the app supports today (EU, Malta, Finland). Phase 2 is
-every EU import rule plus the main airlines flying pets into the EU, by adding sources to
+every EU import rule, by adding sources to
 the catalog, not new flows. Exporting from the EU is phase 3, a bigger and separate job.
+Airlines are out of the watcher: their rules depend on the booking (aircraft, cabin or hold,
+route), so a page watcher would give half answers. Instead, the app gives the user a task to
+check their airline's pet policy once the ticket is booked. That is an app feature, not Kestra.
