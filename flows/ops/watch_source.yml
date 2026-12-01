@@ -53,11 +53,21 @@ tasks:
                           "judge": status == "changed" and bool(removed or added),
                           "message": message[:3000]})
 
-      try:
-          r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (Change Watch; kestra-product-ops)"})
-          r.raise_for_status()
-      except Exception as e:
-          finish("unreachable", "", previous_text, f"Change Watch: {wid} is unreachable. {e}\n\n{url}", False, False, True)
+      import time
+      error = None
+      for attempt in range(3):
+          try:
+              r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (Change Watch; kestra-product-ops)"})
+              r.raise_for_status()
+              error = None
+              break
+          except Exception as e:
+              error = e
+              print(f"Attempt {attempt + 1} failed: {e}")
+              if attempt < 2:
+                  time.sleep(10)
+      if error:
+          finish("unreachable", "", previous_text, f"Change Watch: {wid} is unreachable after 3 tries. {error}\n\n{url}", False, False, True)
           raise SystemExit(0)
 
       soup = BeautifulSoup(r.text, "html.parser")
@@ -106,7 +116,7 @@ tasks:
       - pip install -q requests kestra
     env:
       MODEL: gemini-flash-latest
-      GEMINI_KEY: "{{ secret('GEMINI') }}"
+      GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
       RULES: "{{ inputs.watcher.rules | join(',') }}"
       MESSAGE: "{{ outputs.fetch.vars.message }}"
     inputFiles:
