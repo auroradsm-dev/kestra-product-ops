@@ -76,3 +76,8 @@ watchers:
     url: https://dxp.westerncape.gov.za/agriculture/service/travelling-your-pet
     covers: South Africa export certificate (provincial stand in)
     rules: [ZA-EU-dog.json]
+  - id: test_fi_fake
+    app: mypetravel
+    url: https://raw.githubusercontent.com/auroradsm-dev/kestra-product-ops/main/tests/change_watch/fake_fi_page.html
+    covers: TEST ONLY, fake Finland page to prove the AI spots a real change
+    rules: [ZA-EU-dog.json, ZA-EU-FI-dog.json]
