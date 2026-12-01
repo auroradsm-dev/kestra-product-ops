@@ -1,6 +1,6 @@
 id: watch_source
 namespace: aurora.ops
-description: Change Watch. Fetch one official page and tell me if it changed since last time.
+description: Change Watch. Fetch one official page, tell me if it changed, and quote what changed.
 
 inputs:
   - id: watcher
@@ -12,6 +12,11 @@ tasks:
     key: "watch_{{ inputs.watcher.id }}"
     errorOnMissing: false
 
+  - id: previous_text
+    type: io.kestra.plugin.core.kv.Get
+    key: "watch_text_{{ inputs.watcher.id }}"
+    errorOnMissing: false
+
   - id: fetch
     type: io.kestra.plugin.scripts.python.Script
     taskRunner:
@@ -21,20 +26,30 @@ tasks:
       - pip install -q requests beautifulsoup4 kestra
     env:
       URL: "{{ inputs.watcher.url }}"
+      ID: "{{ inputs.watcher.id }}"
       PREVIOUS: "{{ outputs.previous.value ?? '' }}"
+    inputFiles:
+      previous.txt: "{{ outputs.previous_text.value ?? '' }}"
+    outputFiles:
+      - current.txt
     script: |
-      import hashlib, os, requests
+      import difflib, hashlib, os, re, requests
       from bs4 import BeautifulSoup
       from kestra import Kestra
 
       url = os.environ["URL"]
-      previous = os.environ.get("PREVIOUS", "")
+      wid = os.environ["ID"]
+      previous_hash = os.environ.get("PREVIOUS", "")
+      previous_text = open("previous.txt", encoding="utf-8").read()
+
       try:
           r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (Change Watch; kestra-product-ops)"})
           r.raise_for_status()
       except Exception as e:
-          print(f"Could not fetch {url}: {e}")
-          Kestra.outputs({"status": "unreachable", "hash": "", "save": False, "notify": True})
+          open("current.txt", "w", encoding="utf-8").write(previous_text)
+          message = f"Change Watch: {wid} is unreachable. {e}\n\n{url}"
+          print(message)
+          Kestra.outputs({"status": "unreachable", "hash": "", "save_hash": False, "save_text": False, "notify": True, "message": message[:3500]})
           raise SystemExit(0)
 
       soup = BeautifulSoup(r.text, "html.parser")
@@ -42,21 +57,58 @@ tasks:
           tag.decompose()
       text = " ".join(soup.get_text(" ").split())
       digest = hashlib.sha256(text.encode()).hexdigest()
+      open("current.txt", "w", encoding="utf-8").write(text)
 
-      if not previous:
+      if not previous_hash:
           status = "new"
-      elif digest == previous:
+      elif digest == previous_hash:
           status = "unchanged"
       else:
           status = "changed"
-      print(f"{status}: {len(text)} characters, hash {digest[:12]}")
-      Kestra.outputs({"status": status, "hash": digest, "save": status != "unchanged", "notify": status == "changed"})
+
+      message = f"Change Watch: {wid} is {status}."
+      if status == "changed" and previous_text:
+          def sentences(t):
+              return [s.strip() for s in re.split(r"(?<=[.!?])\s+", t) if s.strip()]
+          removed, added = [], []
+          for line in difflib.unified_diff(sentences(previous_text), sentences(text), lineterm="", n=0):
+              if line.startswith(("---", "+++", "@@")):
+                  continue
+              if line.startswith("-"):
+                  removed.append(line[1:])
+              elif line.startswith("+"):
+                  added.append(line[1:])
+          def show(lines):
+              return "\n".join(f'"{l[:300]}"' for l in lines[:5]) or "(nothing)"
+          message += f"\n\nBefore:\n{show(removed)}\n\nAfter:\n{show(added)}"
+          if len(removed) > 5 or len(added) > 5:
+              message += f"\n\nAnd more: {len(removed)} sentences removed, {len(added)} added."
+      elif status == "changed":
+          message += " No saved text to compare yet."
+      message += f"\n\n{url}"
+
+      print(message)
+      Kestra.outputs({
+          "status": status,
+          "hash": digest,
+          "save_hash": status != "unchanged",
+          "save_text": status != "unchanged" or not previous_text,
+          "notify": status == "changed",
+          "message": message[:3500],
+      })
 
   - id: remember
     type: io.kestra.plugin.core.kv.Set
-    runIf: "{{ outputs.fetch.vars.save }}"
+    runIf: "{{ outputs.fetch.vars.save_hash }}"
     key: "watch_{{ inputs.watcher.id }}"
     value: "{{ outputs.fetch.vars.hash }}"
+    overwrite: true
+
+  - id: remember_text
+    type: io.kestra.plugin.core.kv.Set
+    runIf: "{{ outputs.fetch.vars.save_text }}"
+    key: "watch_text_{{ inputs.watcher.id }}"
+    value: "{{ read(outputs.fetch.outputFiles['current.txt']) }}"
     overwrite: true
 
   - id: tell_me
@@ -64,7 +116,7 @@ tasks:
     runIf: "{{ outputs.fetch.vars.notify }}"
     uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
     method: POST
-    body: "Change Watch: {{ inputs.watcher.id }} is {{ outputs.fetch.vars.status }}. Check {{ inputs.watcher.url }}"
+    body: "{{ outputs.fetch.vars.message }}"
 
 outputs:
   - id: status
