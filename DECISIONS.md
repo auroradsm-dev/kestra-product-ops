@@ -223,3 +223,16 @@ in one morning: the South African department was renamed, and the EU replaced it
 - The first time a page is seen, it saves a copy and stays quiet, so a new source doesn't ping me.
 
 **Tested:** I edited the saved copy for Finland by hand, ran it, and got the ping.
+
+## 027: The AI must quote the page, and code checks the quote
+
+**Decision:** when a page changes, Gemini checks whether my rules files are now out of date. Every finding must include a quote copied word for word from the changed sentences. Python checks the quote is really there. If it isn't, the finding is dropped.
+
+**Why:**
+- AI can make things up. A rule change in a pet travel app without proof is how a dog gets refused at a border.
+- I don't trust the AI to follow "no quote, no change". The code enforces it.
+- If the AI fails or breaks, I still get the change alert with the quotes. The AI can add to an alert, never block it.
+
+**Tested:** faked a change on the Finland page. The AI said the rules still match, which is correct: the live page says 1 to 5 days, and so do my rules.
+
+**Also:** pages are tried 3 times before I'm told one is unreachable. The Western Cape page gave a one off 404.
