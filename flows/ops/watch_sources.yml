@@ -1,0 +1,23 @@
+id: watch_sources
+namespace: aurora.ops
+description: Change Watch. Check every official page in the catalog once a day.
+
+tasks:
+  - id: each_watcher
+    type: io.kestra.plugin.core.flow.Loop
+    values: "{{ yaml(read('catalog.yml')).watchers }}"
+    concurrencyLimit: 1
+    tasks:
+      - id: watch
+        type: io.kestra.plugin.core.flow.Subflow
+        namespace: aurora.ops
+        flowId: watch_source
+        inputs:
+          watcher: "{{ item.value }}"
+        wait: true
+
+triggers:
+  - id: every_morning
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 7 * * *"
+    timezone: Europe/Paris

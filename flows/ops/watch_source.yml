@@ -1,0 +1,72 @@
+id: watch_source
+namespace: aurora.ops
+description: Change Watch. Fetch one official page and tell me if it changed since last time.
+
+inputs:
+  - id: watcher
+    type: JSON
+
+tasks:
+  - id: previous
+    type: io.kestra.plugin.core.kv.Get
+    key: "watch_{{ inputs.watcher.id }}"
+    errorOnMissing: false
+
+  - id: fetch
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests beautifulsoup4 kestra
+    env:
+      URL: "{{ inputs.watcher.url }}"
+      PREVIOUS: "{{ outputs.previous.value ?? '' }}"
+    script: |
+      import hashlib, os, requests
+      from bs4 import BeautifulSoup
+      from kestra import Kestra
+
+      url = os.environ["URL"]
+      previous = os.environ.get("PREVIOUS", "")
+      try:
+          r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (Change Watch; kestra-product-ops)"})
+          r.raise_for_status()
+      except Exception as e:
+          print(f"Could not fetch {url}: {e}")
+          Kestra.outputs({"status": "unreachable", "hash": "", "save": False, "notify": True})
+          raise SystemExit(0)
+
+      soup = BeautifulSoup(r.text, "html.parser")
+      for tag in soup(["script", "style", "noscript"]):
+          tag.decompose()
+      text = " ".join(soup.get_text(" ").split())
+      digest = hashlib.sha256(text.encode()).hexdigest()
+
+      if not previous:
+          status = "new"
+      elif digest == previous:
+          status = "unchanged"
+      else:
+          status = "changed"
+      print(f"{status}: {len(text)} characters, hash {digest[:12]}")
+      Kestra.outputs({"status": status, "hash": digest, "save": status != "unchanged", "notify": status == "changed"})
+
+  - id: remember
+    type: io.kestra.plugin.core.kv.Set
+    runIf: "{{ outputs.fetch.vars.save }}"
+    key: "watch_{{ inputs.watcher.id }}"
+    value: "{{ outputs.fetch.vars.hash }}"
+    overwrite: true
+
+  - id: tell_me
+    type: io.kestra.plugin.core.http.Request
+    runIf: "{{ outputs.fetch.vars.notify }}"
+    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+    method: POST
+    body: "Change Watch: {{ inputs.watcher.id }} is {{ outputs.fetch.vars.status }}. Check {{ inputs.watcher.url }}"
+
+outputs:
+  - id: status
+    type: STRING
+    value: "{{ outputs.fetch.vars.status }}"
