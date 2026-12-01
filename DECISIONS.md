@@ -185,3 +185,6 @@ needs the pipeline's deploy records, so it waits too. Change Watch protects agai
 product risk (stale travel rules), and the PM workflows show how I work as a product manager.
 Trade off I accept: deploys stay manual. Change Watch ends at a pull request I merge and deploy myself.
 What would change my mind: frequent deploys, or real users who would notice a broken hour.
+Scope: phase 1 covers the routes the app supports today (EU, Malta, Finland). Phase 2 is
+every EU import rule plus the main airlines flying pets into the EU, by adding sources to
+the catalog, not new flows. Exporting from the EU is phase 3, a bigger and separate job.
