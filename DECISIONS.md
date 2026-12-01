@@ -191,3 +191,13 @@ the catalog, not new flows. Exporting from the EU is phase 3, a bigger and separ
 Airlines are out of the watcher: their rules depend on the booking (aircraft, cabin or hold,
 route), so a page watcher would give half answers. Instead, the app gives the user a task to
 check their airline's pet policy once the ticket is booked. That is an app feature, not Kestra.
+
+## 024: Rule Builder goes on the roadmap; Change Watch stays South Africa to EU
+Date: 1 Dec 2026
+Decision: Change Watch covers the current route only: South Africa to the EU (plus Finland and Malta).
+A Rule Builder (rules for more origin countries) goes on the roadmap, built on the same
+fetch, compare, judge, propose and approve loop once Change Watch works.
+First countries for the Rule Builder: South Africa, United Kingdom, Canada, Australia and
+the UAE. The US is out (rules vary by state), Bali later (Indonesian sources I can't check).
+Why: prove the loop on rules I know before scaling. This route already had two quiet changes
+in one morning: the South African department was renamed, and the EU replaced its list regulation.
