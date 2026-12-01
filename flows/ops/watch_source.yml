@@ -1,6 +1,6 @@
 id: watch_source
 namespace: aurora.ops
-description: Change Watch. Fetch one official page, tell me if it changed, and quote what changed.
+description: Change Watch. Fetch one official page, quote what changed, and ask AI if it affects my rules.
 
 inputs:
   - id: watcher
@@ -32,8 +32,9 @@ tasks:
       previous.txt: "{{ outputs.previous_text.value ?? '' }}"
     outputFiles:
       - current.txt
+      - diff.json
     script: |
-      import difflib, hashlib, os, re, requests
+      import difflib, hashlib, json, os, re, requests
       from bs4 import BeautifulSoup
       from kestra import Kestra
 
@@ -41,15 +42,22 @@ tasks:
       wid = os.environ["ID"]
       previous_hash = os.environ.get("PREVIOUS", "")
       previous_text = open("previous.txt", encoding="utf-8").read()
+      removed, added = [], []
+
+      def finish(status, digest, text, message, save_hash, save_text, notify):
+          open("current.txt", "w", encoding="utf-8").write(text)
+          json.dump({"removed": removed, "added": added}, open("diff.json", "w"))
+          print(message)
+          Kestra.outputs({"status": status, "hash": digest, "save_hash": save_hash,
+                          "save_text": save_text, "notify": notify,
+                          "judge": status == "changed" and bool(removed or added),
+                          "message": message[:3000]})
 
       try:
           r = requests.get(url, timeout=30, headers={"User-Agent": "Mozilla/5.0 (Change Watch; kestra-product-ops)"})
           r.raise_for_status()
       except Exception as e:
-          open("current.txt", "w", encoding="utf-8").write(previous_text)
-          message = f"Change Watch: {wid} is unreachable. {e}\n\n{url}"
-          print(message)
-          Kestra.outputs({"status": "unreachable", "hash": "", "save_hash": False, "save_text": False, "notify": True, "message": message[:3500]})
+          finish("unreachable", "", previous_text, f"Change Watch: {wid} is unreachable. {e}\n\n{url}", False, False, True)
           raise SystemExit(0)
 
       soup = BeautifulSoup(r.text, "html.parser")
@@ -57,7 +65,6 @@ tasks:
           tag.decompose()
       text = " ".join(soup.get_text(" ").split())
       digest = hashlib.sha256(text.encode()).hexdigest()
-      open("current.txt", "w", encoding="utf-8").write(text)
 
       if not previous_hash:
           status = "new"
@@ -70,7 +77,6 @@ tasks:
       if status == "changed" and previous_text:
           def sentences(t):
               return [s.strip() for s in re.split(r"(?<=[.!?])\s+", t) if s.strip()]
-          removed, added = [], []
           for line in difflib.unified_diff(sentences(previous_text), sentences(text), lineterm="", n=0):
               if line.startswith(("---", "+++", "@@")):
                   continue
@@ -87,15 +93,87 @@ tasks:
           message += " No saved text to compare yet."
       message += f"\n\n{url}"
 
-      print(message)
-      Kestra.outputs({
-          "status": status,
-          "hash": digest,
-          "save_hash": status != "unchanged",
-          "save_text": status != "unchanged" or not previous_text,
-          "notify": status == "changed",
-          "message": message[:3500],
-      })
+      finish(status, digest, text, message, status != "unchanged",
+             status != "unchanged" or not previous_text, status == "changed")
+
+  - id: judge
+    type: io.kestra.plugin.scripts.python.Script
+    runIf: "{{ outputs.fetch.vars.judge }}"
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests kestra
+    env:
+      MODEL: gemini-flash-latest
+      GEMINI_KEY: "{{ secret('GEMINI') }}"
+      RULES: "{{ inputs.watcher.rules | join(',') }}"
+      MESSAGE: "{{ outputs.fetch.vars.message }}"
+    inputFiles:
+      diff.json: "{{ read(outputs.fetch.outputFiles['diff.json']) }}"
+    script: |
+      import json, os, requests
+      from kestra import Kestra
+
+      message = os.environ["MESSAGE"]
+      diff = json.load(open("diff.json"))
+      evidence = " ".join(diff["removed"] + diff["added"])
+
+      try:
+          rules = {}
+          for f in [x.strip() for x in os.environ["RULES"].split(",") if x.strip()]:
+              r = requests.get(f"https://raw.githubusercontent.com/auroradsm-dev/mypettravel/main/config/rules/{f}", timeout=30)
+              r.raise_for_status()
+              rules[f] = r.text
+
+          prompt = (
+              "You check pet travel rules for an app. An official government page changed.\n"
+              "Below are the sentences REMOVED and ADDED on that page, then the app's rules files.\n\n"
+              "Question: after this change, is any value in the rules files now wrong or out of date?\n"
+              "Rules for you:\n"
+              "- Use only the removed and added sentences as evidence. Not your own knowledge.\n"
+              "- Every finding must include a quote copied word for word from the removed or added sentences.\n"
+              "- Menus, layout, dates the page was updated, or rewording with the same meaning do not count.\n"
+              "- If the rules already match the added sentences, affects_rules is false.\n\n"
+              'Reply only with JSON: {"affects_rules": true or false, "summary": "one sentence", '
+              '"findings": [{"file": "...", "field": "...", "current_value": "...", "quote": "..."}]}\n\n'
+              f"REMOVED:\n{json.dumps(diff['removed'])}\n\nADDED:\n{json.dumps(diff['added'])}\n\n"
+              + "\n\n".join(f"RULES FILE {name}:\n{body}" for name, body in rules.items())
+          )
+          resp = requests.post(
+              f"https://generativelanguage.googleapis.com/v1beta/models/{os.environ['MODEL']}:generateContent",
+              headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
+              json={"contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0}},
+              timeout=120,
+          )
+          resp.raise_for_status()
+          answer = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
+
+          kept, dropped = [], 0
+          for f in answer.get("findings", []):
+              q = (f.get("quote") or "").strip()
+              if q and q in evidence:
+                  kept.append(f)
+              else:
+                  dropped += 1
+
+          if answer.get("affects_rules") and kept:
+              lines = [f"AI check: YES, rules may be out of date. {answer.get('summary', '')}"]
+              for f in kept:
+                  lines.append(f"- {f.get('file')} {f.get('field')} (now: {f.get('current_value')})\n  Quote: \"{f['quote'][:300]}\"")
+          elif answer.get("affects_rules"):
+              lines = ["AI check: says YES but gave no exact quote from the page. Check by hand."]
+          else:
+              lines = [f"AI check: NO, rules still match. {answer.get('summary', '')}"]
+          if dropped:
+              lines.append(f"({dropped} finding(s) dropped: quote not found on the page.)")
+          verdict = "\n".join(lines)
+      except Exception as e:
+          verdict = f"AI check failed: {str(e)[:200]}. Check by hand."
+
+      print(verdict)
+      Kestra.outputs({"message": (message + "\n\n" + verdict)[:3800]})
 
   - id: remember
     type: io.kestra.plugin.core.kv.Set
@@ -116,7 +194,7 @@ tasks:
     runIf: "{{ outputs.fetch.vars.notify }}"
     uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
     method: POST
-    body: "{{ outputs.fetch.vars.message }}"
+    body: "{{ outputs.judge.vars.message ?? outputs.fetch.vars.message }}"
 
 outputs:
   - id: status

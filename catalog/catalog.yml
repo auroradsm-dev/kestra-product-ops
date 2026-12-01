@@ -55,19 +55,24 @@ watchers:
     app: mypetravel
     url: https://eur-lex.europa.eu/eli/reg_impl/2026/636/oj
     covers: which countries need a titer test
+    rules: [ZA-EU-dog.json]
   - id: eu_labs
     app: mypetravel
     url: https://food.ec.europa.eu/animals/live-animal-movements/dogs-cats-and-ferrets/designated-laboratories-performing-rabies-antibody-titration-tests_en
     covers: titer test rules and approved labs
+    rules: [ZA-EU-dog.json]
   - id: eu_labs_old
     app: mypetravel
     url: https://food.ec.europa.eu/animals/movement-pets/designated-laboratories-performing-rabies-antibody-titration-tests_en
     covers: stale page, cites repealed 577/2013
+    rules: [ZA-EU-dog.json]
   - id: fi_entry
     app: mypetravel
     url: https://www.ruokavirasto.fi/en/themes/import-and-export/import/animals-and-animal-products/animals-and-gametes/dogs-cats-and-ferrets/non-commercial-movement
     covers: Finland tapeworm treatment and entry rules
+    rules: [ZA-EU-dog.json, ZA-EU-FI-dog.json]
   - id: za_export_wc
     app: mypetravel
     url: https://dxp.westerncape.gov.za/agriculture/service/travelling-your-pet
     covers: South Africa export certificate (provincial stand in)
+    rules: [ZA-EU-dog.json]
