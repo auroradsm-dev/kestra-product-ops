@@ -201,3 +201,14 @@ First countries for the Rule Builder: South Africa, United Kingdom, Canada, Aust
 the UAE. The US is out (rules vary by state), Bali later (Indonesian sources I can't check).
 Why: prove the loop on rules I know before scaling. This route already had two quiet changes
 in one morning: the South African department was renamed, and the EU replaced its list regulation.
+
+## 025: Change Watch sources for South Africa to EU
+
+**Decision:** Change Watch follows five official pages: the EU country list (Regulation 2026/636), the EU approved labs page (old and new), Finland's Ruokavirasto page for pets travelling with their owner, and the Western Cape Department of Agriculture pet export page.
+
+**Why:**
+- Malta is out for now. I couldn't find an official pet page from its Veterinary Regulation Directorate, and I won't watch a page that isn't official.
+- South Africa has no national pet export page, so the Western Cape stands in for now. The site will show a disclaimer saying so.
+- The EU still has an old labs page that cites the repealed 577/2013. We watch it as well as the new one, so we see if it gets updated, redirected or removed.
+
+**Trade off:** a provincial page can miss national changes. The disclaimer tells users about that gap.
