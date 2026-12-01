@@ -212,3 +212,14 @@ in one morning: the South African department was renamed, and the EU replaced it
 - The EU still has an old labs page that cites the repealed 577/2013. We watch it as well as the new one, so we see if it gets updated, redirected or removed.
 
 **Trade off:** a provincial page can miss national changes. The disclaimer tells users about that gap.
+
+## 026: A changed page is a ping, not a failure
+
+**Decision:** when Change Watch sees a page change, or can't reach a page, it pings my phone. The run stays green.
+
+**Why:**
+- A change is news, not something broken. Red runs are for when my apps or my flows break (decision 011).
+- If changes showed up red, they would mix with health alerts, and I would start ignoring red.
+- The first time a page is seen, it saves a copy and stays quiet, so a new source doesn't ping me.
+
+**Tested:** I edited the saved copy for Finland by hand, ran it, and got the ping.
