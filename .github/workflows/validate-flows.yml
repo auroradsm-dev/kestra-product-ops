@@ -45,7 +45,7 @@ jobs:
           CONFIG=$(printf 'kestra:\n  server:\n    basic-auth:\n      username: "ci@example.com"\n      password: "%s"\n' "$PASS")
           docker run -d --name kestra -p 8080:8080 \
             -e KESTRA_CONFIGURATION="$CONFIG" \
-            kestra/kestra:v2.0 server local
+            kestra/kestra:v2.1 server local
 
       # Kestra takes a minute or two to start. Give up after 5 minutes.
       - name: Wait until Kestra is up

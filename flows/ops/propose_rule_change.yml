@@ -1,6 +1,6 @@
 id: propose_rule_change
 namespace: aurora.ops
-description: Change Watch. Wait for my approval, then open a pull request on Mypetravel with the proposed rule edits.
+description: Change Watch. Ask for my approval (Kestra 2.1 Approval task), then open a pull request on Mypetravel with the proposed rule edits, or log why I rejected it.
 
 inputs:
   - id: watcher_id
@@ -14,196 +14,193 @@ inputs:
     required: false
 
 tasks:
-  - id: ask_me
-    type: io.kestra.plugin.core.http.Request
-    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
-    method: POST
-    headers:
-      Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/propose_rule_change/{{ execution.id }}"
-    body: "Rule change waiting for you: {{ inputs.watcher_id }}. Tap to review and approve in Kestra."
-
-  - id: log_waiting
-    type: io.kestra.plugin.scripts.python.Script
-    taskRunner:
-      type: io.kestra.plugin.scripts.runner.docker.Docker
-      networkMode: kestra-ai_default
-    containerImage: python:3.13-slim
-    beforeCommands:
-      - pip install -q "psycopg[binary]"
-    env:
-      APP: "{{ inputs.app ?? '' }}"
-      WATCHER: "{{ inputs.watcher_id }}"
-      SOURCE: "{{ inputs.source_url }}"
-      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
-      EXECUTION_ID: "{{ execution.id }}"
-    inputFiles:
-      events.py: "{{ read('lib/events.py') }}"
-    script: |
-      import os
-      from events import record
-      record([{"app": os.environ.get("APP"), "source": "approval", "kind": "awaiting_approval",
-               "subject": os.environ["WATCHER"], "url": os.environ["SOURCE"]}])
-
   - id: approval
-    type: io.kestra.plugin.core.flow.Pause
-    onResume:
-      - id: approved
-        type: BOOL
-        defaults: false
-      - id: note
-        type: STRING
-        required: false
+    type: io.kestra.plugin.core.flow.Approval
+    decisions:
+      approve: Open the pull request
+      deny: Reject
+    # A reason is required to reject, so I can see later where the AI gets it wrong.
+    commentRequired: ON_DENY
+    # Rejecting is a normal outcome, not a failure: the run ends green.
+    denyBehavior: SUCCEED
+    onWait:
+      - id: log_waiting
+        type: io.kestra.plugin.scripts.python.Script
+        taskRunner:
+          type: io.kestra.plugin.scripts.runner.docker.Docker
+          networkMode: kestra-ai_default
+        containerImage: python:3.13-slim
+        beforeCommands:
+          - pip install -q "psycopg[binary]"
+        env:
+          APP: "{{ inputs.app ?? '' }}"
+          WATCHER: "{{ inputs.watcher_id }}"
+          SOURCE: "{{ inputs.source_url }}"
+          DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+          EXECUTION_ID: "{{ execution.id }}"
+        inputFiles:
+          events.py: "{{ read('lib/events.py') }}"
+        script: |
+          import os
+          from events import record
+          record([{"app": os.environ.get("APP"), "source": "approval", "kind": "awaiting_approval",
+                   "subject": os.environ["WATCHER"], "url": os.environ["SOURCE"]}])
 
-  - id: rejected
-    type: io.kestra.plugin.scripts.python.Script
-    runIf: "{{ not outputs.approval.onResume.approved }}"
-    taskRunner:
-      type: io.kestra.plugin.scripts.runner.docker.Docker
-      networkMode: kestra-ai_default
-    containerImage: python:3.13-slim
-    beforeCommands:
-      - pip install -q "psycopg[binary]"
-    env:
-      APP: "{{ inputs.app ?? '' }}"
-      WATCHER: "{{ inputs.watcher_id }}"
-      NOTE: "{{ outputs.approval.onResume.note ?? '' }}"
-      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
-      EXECUTION_ID: "{{ execution.id }}"
-    inputFiles:
-      events.py: "{{ read('lib/events.py') }}"
-    script: |
-      import os
-      from events import record
-      print(f"Rejected by Aurora. Note: {os.environ.get('NOTE') or 'none'}")
-      record([{"app": os.environ.get("APP"), "source": "approval", "kind": "rejected",
-               "subject": os.environ["WATCHER"], "detail": os.environ.get("NOTE")}])
+      - id: ask_me
+        type: io.kestra.plugin.core.http.Request
+        uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+        method: POST
+        headers:
+          Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/propose_rule_change/{{ execution.id }}"
+        body: "Rule change waiting for you: {{ inputs.watcher_id }}. Tap, then Review to approve or reject."
+    onApprove:
+      - id: open_pr
+        type: io.kestra.plugin.scripts.python.Script
+        taskRunner:
+          type: io.kestra.plugin.scripts.runner.docker.Docker
+          networkMode: kestra-ai_default
+        containerImage: python:3.13-slim
+        beforeCommands:
+          - pip install -q requests kestra "psycopg[binary]"
+        env:
+          GH_TOKEN: "{{ secret('GITHUB_PR_TOKEN') }}"
+          APP: "{{ inputs.app ?? '' }}"
+          WATCHER: "{{ inputs.watcher_id }}"
+          SOURCE: "{{ inputs.source_url }}"
+          EXEC_ID: "{{ execution.id }}"
+          EXECUTION_ID: "{{ execution.id }}"
+          NOTE: "{{ outputs.approval.comment ?? '' }}"
+          DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+        inputFiles:
+          proposal.json: "{{ inputs.proposal }}"
+          events.py: "{{ read('lib/events.py') }}"
+        script: |
+          import base64, json, os, requests
+          from kestra import Kestra
+          from events import record
 
-  - id: open_pr
-    type: io.kestra.plugin.scripts.python.Script
-    runIf: "{{ outputs.approval.onResume.approved }}"
-    taskRunner:
-      type: io.kestra.plugin.scripts.runner.docker.Docker
-      networkMode: kestra-ai_default
-    containerImage: python:3.13-slim
-    beforeCommands:
-      - pip install -q requests kestra "psycopg[binary]"
-    env:
-      GH_TOKEN: "{{ secret('GITHUB_PR_TOKEN') }}"
-      APP: "{{ inputs.app ?? '' }}"
-      WATCHER: "{{ inputs.watcher_id }}"
-      SOURCE: "{{ inputs.source_url }}"
-      EXEC_ID: "{{ execution.id }}"
-      EXECUTION_ID: "{{ execution.id }}"
-      NOTE: "{{ outputs.approval.onResume.note ?? '' }}"
-      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
-    inputFiles:
-      proposal.json: "{{ inputs.proposal }}"
-      events.py: "{{ read('lib/events.py') }}"
-    script: |
-      import base64, json, os, requests
-      from kestra import Kestra
-      from events import record
+          API = "https://api.github.com/repos/auroradsm-dev/mypettravel"
+          H = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+               "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+          proposal = json.load(open("proposal.json"))
+          watcher, source, exec_id = os.environ["WATCHER"], os.environ["SOURCE"], os.environ["EXEC_ID"]
+          note = os.environ.get("NOTE", "").strip()
+          app = os.environ.get("APP")
+          record([{"app": app, "source": "approval", "kind": "approved", "subject": watcher, "detail": note}])
 
-      API = "https://api.github.com/repos/auroradsm-dev/mypettravel"
-      H = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-           "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-      proposal = json.load(open("proposal.json"))
-      watcher, source, exec_id = os.environ["WATCHER"], os.environ["SOURCE"], os.environ["EXEC_ID"]
-      note = os.environ.get("NOTE", "").strip()
-      app = os.environ.get("APP")
-      record([{"app": app, "source": "approval", "kind": "approved", "subject": watcher, "detail": note}])
+          def gh(method, path, **kw):
+              r = requests.request(method, f"{API}{path}", headers=H, timeout=30, **kw)
+              if not r.ok:
+                  raise SystemExit(f"GitHub {method} {path} failed: {r.status_code} {r.text[:300]}")
+              return r.json()
 
-      def gh(method, path, **kw):
-          r = requests.request(method, f"{API}{path}", headers=H, timeout=30, **kw)
-          if not r.ok:
-              raise SystemExit(f"GitHub {method} {path} failed: {r.status_code} {r.text[:300]}")
-          return r.json()
+          def parts(path):
+              return [p.replace("~1", "/").replace("~0", "~") for p in path.strip("/").split("/")]
 
-      def parts(path):
-          return [p.replace("~1", "/").replace("~0", "~") for p in path.strip("/").split("/")]
+          def get_ptr(doc, path):
+              cur = doc
+              for p in parts(path):
+                  cur = cur[int(p)] if isinstance(cur, list) else cur[p]
+              return cur
 
-      def get_ptr(doc, path):
-          cur = doc
-          for p in parts(path):
-              cur = cur[int(p)] if isinstance(cur, list) else cur[p]
-          return cur
+          def set_ptr(doc, path, value):
+              ps = parts(path)
+              cur = doc
+              for p in ps[:-1]:
+                  cur = cur[int(p)] if isinstance(cur, list) else cur[p]
+              if isinstance(cur, list):
+                  cur[int(ps[-1])] = value
+              else:
+                  cur[ps[-1]] = value
 
-      def set_ptr(doc, path, value):
-          ps = parts(path)
-          cur = doc
-          for p in ps[:-1]:
-              cur = cur[int(p)] if isinstance(cur, list) else cur[p]
-          if isinstance(cur, list):
-              cur[int(ps[-1])] = value
-          else:
-              cur[ps[-1]] = value
+          by_file = {}
+          for e in proposal["edits"]:
+              by_file.setdefault(e["file"], []).append(e)
 
-      by_file = {}
-      for e in proposal["edits"]:
-          by_file.setdefault(e["file"], []).append(e)
+          base_sha = gh("GET", "/git/ref/heads/main")["object"]["sha"]
+          branch = f"change-watch/{watcher}-{exec_id[:8]}"
+          gh("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base_sha})
 
-      base_sha = gh("GET", "/git/ref/heads/main")["object"]["sha"]
-      branch = f"change-watch/{watcher}-{exec_id[:8]}"
-      gh("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base_sha})
+          for name, edits in by_file.items():
+              path = f"config/rules/{name}"
+              meta = gh("GET", f"/contents/{path}", params={"ref": branch})
+              text = base64.b64decode(meta["content"]).decode("utf-8")
+              expected = json.loads(text)
+              for e in edits:
+                  if get_ptr(expected, e["path"]) != e["old_value"]:
+                      raise SystemExit(f"{name} {e['path']} changed since the proposal. Stopping, nothing merged.")
+                  set_ptr(expected, e["path"], e["new_value"])
 
-      for name, edits in by_file.items():
-          path = f"config/rules/{name}"
-          meta = gh("GET", f"/contents/{path}", params={"ref": branch})
-          text = base64.b64decode(meta["content"]).decode("utf-8")
-          expected = json.loads(text)
-          for e in edits:
-              if get_ptr(expected, e["path"]) != e["old_value"]:
-                  raise SystemExit(f"{name} {e['path']} changed since the proposal. Stopping, nothing merged.")
-              set_ptr(expected, e["path"], e["new_value"])
+              # Keep the file's own formatting: change only the lines that need it, then prove the result is right.
+              new_text = text
+              for e in edits:
+                  key = parts(e["path"])[-1]
+                  old_v = json.dumps(e["old_value"], ensure_ascii=False)
+                  new_v = json.dumps(e["new_value"], ensure_ascii=False)
+                  if new_text.count(f'"{key}": {old_v}') == 1:
+                      new_text = new_text.replace(f'"{key}": {old_v}', f'"{key}": {new_v}')
+                  elif isinstance(e["old_value"], str) and new_text.count(old_v) == 1:
+                      new_text = new_text.replace(old_v, new_v)
+              try:
+                  ok = json.loads(new_text) == expected
+              except ValueError:
+                  ok = False
+              if not ok:
+                  print(f"{name}: line edit not safe, rewriting the file with standard formatting")
+                  new_text = json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
 
-          # Keep the file's own formatting: change only the lines that need it, then prove the result is right.
-          new_text = text
-          for e in edits:
-              key = parts(e["path"])[-1]
-              old_v = json.dumps(e["old_value"], ensure_ascii=False)
-              new_v = json.dumps(e["new_value"], ensure_ascii=False)
-              if new_text.count(f'"{key}": {old_v}') == 1:
-                  new_text = new_text.replace(f'"{key}": {old_v}', f'"{key}": {new_v}')
-              elif isinstance(e["old_value"], str) and new_text.count(old_v) == 1:
-                  new_text = new_text.replace(old_v, new_v)
-          try:
-              ok = json.loads(new_text) == expected
-          except ValueError:
-              ok = False
-          if not ok:
-              print(f"{name}: line edit not safe, rewriting the file with standard formatting")
-              new_text = json.dumps(expected, indent=2, ensure_ascii=False) + "\n"
+              gh("PUT", f"/contents/{path}", json={
+                  "message": f"Change Watch: update {name} from {watcher}",
+                  "content": base64.b64encode(new_text.encode("utf-8")).decode(),
+                  "sha": meta["sha"], "branch": branch})
 
-          gh("PUT", f"/contents/{path}", json={
-              "message": f"Change Watch: update {name} from {watcher}",
-              "content": base64.b64encode(new_text.encode("utf-8")).decode(),
-              "sha": meta["sha"], "branch": branch})
+          body = ["## What changed on the official page", f"Source: {source}", ""]
+          for q in sorted({e["quote"] for e in proposal["edits"]}):
+              body.append(f'> "{q}"')
+          body += ["", "## Proposed edits"]
+          for e in proposal["edits"]:
+              body.append(f"- `{e['file']}` `{e['path']}`: {json.dumps(e['old_value'], ensure_ascii=False)[:120]} → {json.dumps(e['new_value'], ensure_ascii=False)[:120]}")
+          body += ["", "## How this PR was made",
+                   f"Change Watch (kestra-product-ops) saw the page change. Gemini proposed the edits: {proposal.get('summary', '')}",
+                   "Code checked that every quote is on the page and every old value is in the file.",
+                   f"Approved by Aurora in Kestra execution `{exec_id}`."]
+          if note:
+              body.append(f"Note: {note}")
+          body += ["", "**Check the source page before merging.**"]
 
-      body = ["## What changed on the official page", f"Source: {source}", ""]
-      for q in sorted({e["quote"] for e in proposal["edits"]}):
-          body.append(f'> "{q}"')
-      body += ["", "## Proposed edits"]
-      for e in proposal["edits"]:
-          body.append(f"- `{e['file']}` `{e['path']}`: {json.dumps(e['old_value'], ensure_ascii=False)[:120]} → {json.dumps(e['new_value'], ensure_ascii=False)[:120]}")
-      body += ["", "## How this PR was made",
-               f"Change Watch (kestra-product-ops) saw the page change. Gemini proposed the edits: {proposal.get('summary', '')}",
-               "Code checked that every quote is on the page and every old value is in the file.",
-               f"Approved by Aurora in Kestra execution `{exec_id}`."]
-      if note:
-          body.append(f"Note: {note}")
-      body += ["", "**Check the source page before merging.**"]
+          pr = gh("POST", "/pulls", json={"title": f"Change Watch: {watcher} rule update",
+                                          "head": branch, "base": "main", "body": "\n".join(body)})
+          print(pr["html_url"])
+          record([{"app": app, "source": "approval", "kind": "pr_opened", "subject": watcher, "url": pr["html_url"]}])
+          Kestra.outputs({"pr_url": pr["html_url"]})
 
-      pr = gh("POST", "/pulls", json={"title": f"Change Watch: {watcher} rule update",
-                                      "head": branch, "base": "main", "body": "\n".join(body)})
-      print(pr["html_url"])
-      record([{"app": app, "source": "approval", "kind": "pr_opened", "subject": watcher, "url": pr["html_url"]}])
-      Kestra.outputs({"pr_url": pr["html_url"]})
-
-  - id: tell_me_pr
-    type: io.kestra.plugin.core.http.Request
-    runIf: "{{ outputs.approval.onResume.approved }}"
-    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
-    method: POST
-    headers:
-      Click: "{{ outputs.open_pr.vars.pr_url }}"
-    body: "PR opened for {{ inputs.watcher_id }}. Tap to review: {{ outputs.open_pr.vars.pr_url }}"
+      - id: tell_me_pr
+        type: io.kestra.plugin.core.http.Request
+        uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+        method: POST
+        headers:
+          Click: "{{ outputs.open_pr.vars.pr_url }}"
+        body: "PR opened for {{ inputs.watcher_id }}. Tap to review: {{ outputs.open_pr.vars.pr_url }}"
+    onDeny:
+      - id: rejected
+        type: io.kestra.plugin.scripts.python.Script
+        taskRunner:
+          type: io.kestra.plugin.scripts.runner.docker.Docker
+          networkMode: kestra-ai_default
+        containerImage: python:3.13-slim
+        beforeCommands:
+          - pip install -q "psycopg[binary]"
+        env:
+          APP: "{{ inputs.app ?? '' }}"
+          WATCHER: "{{ inputs.watcher_id }}"
+          NOTE: "{{ outputs.approval.comment ?? '' }}"
+          DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+          EXECUTION_ID: "{{ execution.id }}"
+        inputFiles:
+          events.py: "{{ read('lib/events.py') }}"
+        script: |
+          import os
+          from events import record
+          print(f"Rejected by Aurora. Why: {os.environ.get('NOTE') or 'not given'}")
+          record([{"app": os.environ.get("APP"), "source": "approval", "kind": "rejected",
+                   "subject": os.environ["WATCHER"], "detail": os.environ.get("NOTE")}])

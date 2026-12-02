@@ -15,7 +15,7 @@ I make the decisions. AI helps me build and learn. Every decision, with the opti
 * **Checks my apps every hour.** Pages, an API that must refuse strangers, realtime game rooms, response times, certificate expiry and a database heartbeat.
 * **Checks the APIs my apps depend on.** It calls each one the way the app does and checks the field the app needs is still there. Some suppliers have no changelog, so this is the only warning I'd get.
 * **Sends one alert per run, with the reason.** Not "flow failed", but "site: expected text not found".
-* **Watches official rules and API docs (Change Watch).** When a page changes, I get the exact sentences that changed. AI checks whether my app's rules are now wrong and proposes the edit, quoting the page. Code checks the quote, the value and the scope. I approve in Kestra, a pull request opens, and I merge it myself.
+* **Watches official rules and API docs (Change Watch).** When a page changes, I get the exact sentences that changed. AI checks whether my app's rules are now wrong and proposes the edit, quoting the page. Code checks the quote, the value and the scope. I approve or reject it with Kestra's Approval task, a pull request opens, and I merge it myself.
 
 **Product**
 
@@ -64,7 +64,7 @@ flowchart LR
 
 **No quote, no change.** Change Watch and Market Watch both make the AI quote the page, and Python checks the quote is really there before anything reaches me. A Finland page can only edit the Finland rules file, never the one shared by every country. That rule exists because the AI did exactly that in testing, and I caught it at approval ([031](DECISIONS.md)).
 
-**Two clicks before anything reaches users.** I approve in Kestra, then I merge on GitHub.
+**Two clicks before anything reaches users.** I approve in Kestra, then I merge on GitHub. Approvals use the native Approval task from Kestra 2.1: a real approve or reject, a reason required when I say no, and separate tasks for each outcome. No more pausing and typing "none" ([036](DECISIONS.md)).
 
 **Logging never blocks an alert.** Every flow writes what happened to an events table, which the weekly report reads. If that write fails, the flow carries on.
 
@@ -103,7 +103,7 @@ Still specific to me: the Change Watch pull request step points at my app's repo
 
 Every push runs [two jobs](.github/workflows/validate-flows.yml):
 
-* **validate:** checks the catalog makes sense, then starts a throwaway Kestra and validates every flow against it. Kestra 2.0 can only validate against a running server, so CI brings its own.
+* **validate:** checks the catalog makes sense, then starts a throwaway Kestra and validates every flow against it. Kestra can only validate against a running server, so CI brings its own.
 * **ansible:** syntax checks both playbooks.
 
 ## Repo layout
@@ -129,6 +129,7 @@ DECISIONS.md          every decision, in my own words
 * **019 and 021:** GitHub is the source of truth, pulled every 15 minutes
 * **023:** Change Watch principles: official sources only, no quote no change, I approve every change
 * **027, 030 and 031:** the AI must quote, a human approves, and the approval caught a real mistake on day one
+* **036:** upgraded to Kestra 2.1, approvals moved to the native Approval task
 * **032:** watching the APIs I depend on, in two layers
 * **033:** the product workflows are a kit
 * **034:** the Weekly Product report, and the six designs I threw away

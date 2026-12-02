@@ -337,3 +337,18 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Kit:** template in catalog/templates/prd.md, PRD folder per product in pm.yml. Another PM edits the template to match their company's format.
 
 **First real PRD:** Rule Builder, more origin countries, for Mypetravel.
+
+## 036: Kestra 2.1, approvals on the native Approval task
+
+**Decision:** upgraded the server and CI from Kestra 2.0 to 2.1, two days after release. Both human decisions now use the new Approval task instead of a Pause: approving a rule change (Change Watch) and picking a PRD option (PRD Evidence Pack).
+
+**Why:**
+- A Pause only knows "resume". Saying no meant a checkbox or typing "none", then runIf conditions on every task after it. The Approval task has a real approve and deny, with separate tasks for each outcome.
+- Rejecting a rule change now needs a reason. That's the feedback I need to see where the AI gets rules wrong.
+- For a PRD, the comment is my reasoning. It goes straight into the Decision section, and stopping without a PRD needs a reason too.
+- A rejection or a stop is a decision, not a failure. Those runs end green, not cancelled.
+- The notifications (ntfy ping, PRD email) run inside the approval's wait step, so the flow reads like the process: ask, then approve or deny.
+
+**Not used:** the Approvals page, reviewer assignment and chained sign offs are Enterprise only. I'm the only reviewer, so I don't need them. The Kestra MCP Server is also skipped: GitHub is the source of truth for my flows, and an agent editing them on the server would bypass it.
+
+**Avoided:** a known 2.1 bug (issue 22885) blocks the review dialog when a text input has a default and a comment is always required. The PRD option is a dropdown with no default.

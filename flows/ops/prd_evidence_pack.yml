@@ -1,6 +1,6 @@
 id: prd_evidence_pack
 namespace: aurora.ops
-description: PM toolkit. Gathers the evidence for one feature, drafts a PRD with options, waits for my decision, then opens it as a pull request in the product's repo.
+description: PM toolkit. Gathers the evidence for one feature, drafts a PRD with options, waits for my decision (Kestra 2.1 Approval task), then opens it as a pull request in the product's repo.
 
 inputs:
   - id: product
@@ -257,9 +257,9 @@ tasks:
               + sec("Suggested success measures", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">' + "".join(f"<li>{e(m)}</li>" for m in draft.get("success_measures", [])) + "</ul>")
               + sec("Context", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">{lines(draft["context"])}</ul>')
               + sec("Open questions", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">' + "".join(f"<li>{e(q)}</li>" for q in draft.get("open_questions", [])) + "</ul>")
-              + sec("Your decision", f'<p style="margin:8px 0 0 0;font-size:15px;color:{BODY};">Pick A, B or C, or none to stop, and write why in your own words. Your reasoning becomes the Decision section of the PRD.</p>'
+              + sec("Your decision", f'<p style="margin:8px 0 0 0;font-size:15px;color:{BODY};">Click Review in Kestra. Pick A, B or C and write why in your own words: your reasoning becomes the Decision section of the PRD. Or stop, and say why.</p>'
                     f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr><td style="background:#6d55d6;border-radius:8px;">'
-                    f'<a href="{e(run)}" style="display:inline-block;padding:11px 20px;color:#ffffff;font-size:16px;font-weight:600;text-decoration:none;">Decide in Kestra</a></td></tr></table>')
+                    f'<a href="{e(run)}" style="display:inline-block;padding:11px 20px;color:#ffffff;font-size:16px;font-weight:600;text-decoration:none;">Review in Kestra</a></td></tr></table>')
               + sec("Sources", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:13px;color:{MUTED};">{srcs}</ul>')
               + f'<tr><td style="padding:24px 20px 30px 20px;font-size:13px;color:#6b7280;">Drafted by Kestra Product Ops from {len(sources)} sources. Every line cites one. The decision is yours.</td></tr>'
               '</table></td></tr></table></body></html>')
@@ -267,142 +267,145 @@ tasks:
       Kestra.outputs({"options": options_text, "evidence_lines": len(draft["evidence"]), "dropped": dropped,
                       "subject": f"PRD draft: {feature}, your decision"})
 
-  - id: email_draft
-    type: io.kestra.plugin.notifications.mail.MailSend
-    host: smtp.gmail.com
-    port: 465
-    transportStrategy: SMTPS
-    username: "{{ secret('REPORT_SENDER') }}"
-    password: "{{ secret('REPORT_SMTP_PASSWORD') }}"
-    from: "Kestra Product Ops <{{ secret('REPORT_SENDER') }}>"
-    to: "{{ secret('REPORT_TO') }}"
-    subject: "{{ outputs.draft.vars.subject }}"
-    htmlTextContent: "{{ read(outputs.draft.outputFiles['draft.html']) }}"
-
-  - id: ask_me
-    type: io.kestra.plugin.core.http.Request
-    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
-    method: POST
-    headers:
-      Title: "PRD options ready"
-      Tags: memo
-      Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/prd_evidence_pack/{{ execution.id }}"
-    body: "PRD draft for {{ inputs.feature }} is in your inbox, with the full options. Decide in Kestra when you're ready.\n\n{{ outputs.draft.vars.options }}"
-
   - id: decide
-    type: io.kestra.plugin.core.flow.Pause
-    onResume:
+    type: io.kestra.plugin.core.flow.Approval
+    decisions:
+      approve: Write the PRD
+      deny: Stop, no PRD
+    # The comment is my reasoning. It becomes the Decision section, or the reason I stopped.
+    commentRequired: ALWAYS
+    # Stopping is a decision too: the run ends green.
+    denyBehavior: SUCCEED
+    inputs:
       - id: choice
-        type: STRING
-        description: "A, B or C. Type none to stop without a PRD."
-      - id: reasoning
-        type: STRING
-        description: Why this option, in your own words. It goes into the Decision section.
+        type: SELECT
+        values: [A, B, C]
+        required: false
+        description: Which option. Only needed to write the PRD.
+    onWait:
+      - id: email_draft
+        type: io.kestra.plugin.notifications.mail.MailSend
+        host: smtp.gmail.com
+        port: 465
+        transportStrategy: SMTPS
+        username: "{{ secret('REPORT_SENDER') }}"
+        password: "{{ secret('REPORT_SMTP_PASSWORD') }}"
+        from: "Kestra Product Ops <{{ secret('REPORT_SENDER') }}>"
+        to: "{{ secret('REPORT_TO') }}"
+        subject: "{{ outputs.draft.vars.subject }}"
+        htmlTextContent: "{{ read(outputs.draft.outputFiles['draft.html']) }}"
 
-  - id: stopped
-    type: io.kestra.plugin.core.log.Log
-    runIf: "{{ (outputs.decide.onResume.choice | trim | upper) == 'NONE' }}"
-    message: "Stopped without a PRD. Reason: {{ outputs.decide.onResume.reasoning }}"
+      - id: ask_me
+        type: io.kestra.plugin.core.http.Request
+        uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+        method: POST
+        headers:
+          Title: "PRD options ready"
+          Tags: memo
+          Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/prd_evidence_pack/{{ execution.id }}"
+        body: "PRD draft for {{ inputs.feature }} is in your inbox, with the full options. Tap, then Review to pick one or stop.\n\n{{ outputs.draft.vars.options }}"
+    onApprove:
+      - id: open_pr
+        type: io.kestra.plugin.scripts.python.Script
+        taskRunner:
+          type: io.kestra.plugin.scripts.runner.docker.Docker
+          networkMode: kestra-ai_default
+        containerImage: python:3.13-slim
+        beforeCommands:
+          - pip install -q requests pyyaml kestra "psycopg[binary]"
+        env:
+          PRODUCT: "{{ inputs.product }}"
+          FEATURE: "{{ inputs.feature }}"
+          PROBLEM: "{{ inputs.problem }}"
+          CHOICE: "{{ outputs.decide.inputs.choice ?? '' }}"
+          REASONING: "{{ outputs.decide.comment ?? '' }}"
+          GH_TOKEN: "{{ secret('GITHUB_PR_TOKEN') }}"
+          DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+          EXECUTION_ID: "{{ execution.id }}"
+        inputFiles:
+          pm.yml: "{{ read('pm.yml') }}"
+          template.md: "{{ read('templates/prd.md') }}"
+          draft.json: "{{ read(outputs.draft.outputFiles['draft.json']) }}"
+          sources.json: "{{ read(outputs.draft.outputFiles['sources.json']) }}"
+          events.py: "{{ read('lib/events.py') }}"
+        script: |
+          import base64, datetime as dt, json, os, re, requests, yaml
+          from kestra import Kestra
+          from events import record
 
-  - id: open_pr
-    type: io.kestra.plugin.scripts.python.Script
-    runIf: "{{ (outputs.decide.onResume.choice | trim | upper) != 'NONE' }}"
-    taskRunner:
-      type: io.kestra.plugin.scripts.runner.docker.Docker
-      networkMode: kestra-ai_default
-    containerImage: python:3.13-slim
-    beforeCommands:
-      - pip install -q requests pyyaml kestra "psycopg[binary]"
-    env:
-      PRODUCT: "{{ inputs.product }}"
-      FEATURE: "{{ inputs.feature }}"
-      PROBLEM: "{{ inputs.problem }}"
-      CHOICE: "{{ outputs.decide.onResume.choice }}"
-      REASONING: "{{ outputs.decide.onResume.reasoning }}"
-      GH_TOKEN: "{{ secret('GITHUB_PR_TOKEN') }}"
-      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
-      EXECUTION_ID: "{{ execution.id }}"
-    inputFiles:
-      pm.yml: "{{ read('pm.yml') }}"
-      template.md: "{{ read('templates/prd.md') }}"
-      draft.json: "{{ read(outputs.draft.outputFiles['draft.json']) }}"
-      sources.json: "{{ read(outputs.draft.outputFiles['sources.json']) }}"
-      events.py: "{{ read('lib/events.py') }}"
-    script: |
-      import base64, datetime as dt, json, os, re, requests, yaml
-      from kestra import Kestra
-      from events import record
+          cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+          draft = json.load(open("draft.json", encoding="utf-8"))
+          sources = {s["id"]: s for s in json.load(open("sources.json", encoding="utf-8"))}
+          pid, feature = os.environ["PRODUCT"].strip(), os.environ["FEATURE"].strip()
+          prod = next(p for p in cfg["report"]["products"] if p.get("id") == pid)
+          owner = cfg.get("owner", "the PM")
+          choice = os.environ["CHOICE"].strip().upper()[:1]
+          option = next((o for o in draft["options"] if o["id"] == choice), None)
+          if not option:
+              raise SystemExit(f"'{os.environ['CHOICE'] or 'nothing'}' is not one of the options ({', '.join(o['id'] for o in draft['options'])}). Run again and pick a letter.")
+          today = dt.date.today().isoformat()
 
-      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
-      draft = json.load(open("draft.json", encoding="utf-8"))
-      sources = {s["id"]: s for s in json.load(open("sources.json", encoding="utf-8"))}
-      pid, feature = os.environ["PRODUCT"].strip(), os.environ["FEATURE"].strip()
-      prod = next(p for p in cfg["report"]["products"] if p.get("id") == pid)
-      owner = cfg.get("owner", "the PM")
-      choice = os.environ["CHOICE"].strip().upper()[:1]
-      option = next((o for o in draft["options"] if o["id"] == choice), None)
-      if not option:
-          raise SystemExit(f"'{os.environ['CHOICE']}' is not one of the options ({', '.join(o['id'] for o in draft['options'])}). Run again and pick a letter.")
-      today = dt.date.today().isoformat()
+          def cite(ids):
+              return " " + " ".join(f"[{i}]" for i in ids) if ids else ""
+          def bullets(items):
+              return "\n".join(f"- {i['text']}" + (f' "{i["quote"]}"' if i.get("quote") else "") + cite(i.get("sources")) for i in items) or "- None found."
 
-      def cite(ids):
-          return " " + " ".join(f"[{i}]" for i in ids) if ids else ""
-      def bullets(items):
-          return "\n".join(f"- {i['text']}" + (f' "{i["quote"]}"' if i.get("quote") else "") + cite(i.get("sources")) for i in items) or "- None found."
+          used = sorted({s for part in ("evidence", "context", "options") for i in draft.get(part, []) for s in i.get("sources", [])},
+                        key=lambda x: int(x[1:]))
+          fill = {
+              "feature": feature, "product": prod["name"], "owner": owner, "date": today,
+              "problem": f"{draft.get('problem', '')}\n\n*Drafted from the one line: \"{os.environ['PROBLEM'].strip().rstrip('.')}\". Rewrite it if it's not how you'd say it.*",
+              "evidence": bullets(draft.get("evidence", [])) + (f"\n\n*{draft['dropped']} AI line(s) dropped: no valid source or quote.*" if draft.get("dropped") else ""),
+              "options": "\n\n".join(f"### {o['id']}. {o['title']}\n\n{o.get('what', '')}\n\n**For:** {o.get('pros', '')}\n\n**Against:** {o.get('cons', '')}{cite(o.get('sources'))}"
+                                     for o in draft["options"]),
+              "decision": f"**Option {option['id']}: {option['title']}.**\n\n{os.environ['REASONING'].strip()}\n\n*Decided by {owner} on {today}, in Kestra.*",
+              "success": "\n".join(f"- {m}" for m in draft.get("success_measures", [])) + "\n\n*Suggested by AI. Adjust before merging.*",
+              "context": bullets(draft.get("context", [])),
+              "questions": "\n".join(f"- {q}" for q in draft.get("open_questions", [])) or "- None.",
+              "sources": "\n".join(f"- **{i}** {sources[i]['label']}: {sources[i]['text'][:200]}" + (f" ([link]({sources[i]['url']}))" if sources[i].get("url") else "")
+                                   for i in used) or "- None.",
+          }
+          doc = open("template.md", encoding="utf-8").read()
+          for k, v in fill.items():
+              doc = doc.replace(f"[[{k}]]", v)
 
-      used = sorted({s for part in ("evidence", "context", "options") for i in draft.get(part, []) for s in i.get("sources", [])},
-                    key=lambda x: int(x[1:]))
-      fill = {
-          "feature": feature, "product": prod["name"], "owner": owner, "date": today,
-          "problem": f"{draft.get('problem', '')}\n\n*Drafted from the one line: \"{os.environ['PROBLEM'].strip().rstrip('.')}\". Rewrite it if it's not how you'd say it.*",
-          "evidence": bullets(draft.get("evidence", [])) + (f"\n\n*{draft['dropped']} AI line(s) dropped: no valid source or quote.*" if draft.get("dropped") else ""),
-          "options": "\n\n".join(f"### {o['id']}. {o['title']}\n\n{o.get('what', '')}\n\n**For:** {o.get('pros', '')}\n\n**Against:** {o.get('cons', '')}{cite(o.get('sources'))}"
-                                 for o in draft["options"]),
-          "decision": f"**Option {option['id']}: {option['title']}.**\n\n{os.environ['REASONING'].strip()}\n\n*Decided by {owner} on {today}, in Kestra.*",
-          "success": "\n".join(f"- {m}" for m in draft.get("success_measures", [])) + "\n\n*Suggested by AI. Adjust before merging.*",
-          "context": bullets(draft.get("context", [])),
-          "questions": "\n".join(f"- {q}" for q in draft.get("open_questions", [])) or "- None.",
-          "sources": "\n".join(f"- **{i}** {sources[i]['label']}: {sources[i]['text'][:200]}" + (f" ([link]({sources[i]['url']}))" if sources[i].get("url") else "")
-                               for i in used) or "- None.",
-      }
-      doc = open("template.md", encoding="utf-8").read()
-      for k, v in fill.items():
-          doc = doc.replace(f"[[{k}]]", v)
+          repo = prod.get("prd_repo") or prod.get("repo")
+          path = (prod.get("prd_path") or "docs/prd").strip("/")
+          slug = re.sub(r"[^a-z0-9]+", "-", feature.lower()).strip("-")[:50]
+          API = f"https://api.github.com/repos/{repo}"
+          H = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28"}
+          def gh(method, p, **kw):
+              r = requests.request(method, f"{API}{p}", headers=H, timeout=30, **kw)
+              if not r.ok:
+                  raise SystemExit(f"GitHub {method} {p} failed: {r.status_code} {r.text[:300]}. "
+                                   f"Check the token can write to {repo}.")
+              return r.json()
+          base = gh("GET", "/git/ref/heads/main")["object"]["sha"]
+          branch = f"prd/{slug}-{os.environ['EXECUTION_ID'][:8]}"
+          gh("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base})
+          file_path = f"{path}/{today}-{slug}.md"
+          gh("PUT", f"/contents/{file_path}", json={"message": f"PRD: {feature}", "branch": branch,
+                                                    "content": base64.b64encode(doc.encode("utf-8")).decode()})
+          pr = gh("POST", "/pulls", json={
+              "title": f"PRD: {feature}", "head": branch, "base": "main",
+              "body": (f"Evidence, options and suggestions drafted by Kestra Product Ops from {len(used)} sources, every line cited.\n\n"
+                       f"**Decision:** Option {option['id']}, {option['title']}, by {owner}.\n\n"
+                       f"Read it, rewrite anything that isn't yours, then merge.")})
+          print(pr["html_url"])
+          record([{"app": pid, "source": "prd", "kind": "prd_decided", "subject": feature, "detail": f"Option {option['id']}: {option['title']}"},
+                  {"app": pid, "source": "prd", "kind": "pr_opened", "subject": feature, "url": pr["html_url"]}])
+          Kestra.outputs({"pr_url": pr["html_url"]})
 
-      repo = prod.get("prd_repo") or prod.get("repo")
-      path = (prod.get("prd_path") or "docs/prd").strip("/")
-      slug = re.sub(r"[^a-z0-9]+", "-", feature.lower()).strip("-")[:50]
-      API = f"https://api.github.com/repos/{repo}"
-      H = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json",
-           "X-GitHub-Api-Version": "2022-11-28"}
-      def gh(method, p, **kw):
-          r = requests.request(method, f"{API}{p}", headers=H, timeout=30, **kw)
-          if not r.ok:
-              raise SystemExit(f"GitHub {method} {p} failed: {r.status_code} {r.text[:300]}. "
-                               f"Check the token can write to {repo}.")
-          return r.json()
-      base = gh("GET", "/git/ref/heads/main")["object"]["sha"]
-      branch = f"prd/{slug}-{os.environ['EXECUTION_ID'][:8]}"
-      gh("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base})
-      file_path = f"{path}/{today}-{slug}.md"
-      gh("PUT", f"/contents/{file_path}", json={"message": f"PRD: {feature}", "branch": branch,
-                                                "content": base64.b64encode(doc.encode("utf-8")).decode()})
-      pr = gh("POST", "/pulls", json={
-          "title": f"PRD: {feature}", "head": branch, "base": "main",
-          "body": (f"Evidence, options and suggestions drafted by Kestra Product Ops from {len(used)} sources, every line cited.\n\n"
-                   f"**Decision:** Option {option['id']}, {option['title']}, by {owner}.\n\n"
-                   f"Read it, rewrite anything that isn't yours, then merge.")})
-      print(pr["html_url"])
-      record([{"app": pid, "source": "prd", "kind": "prd_decided", "subject": feature, "detail": f"Option {option['id']}: {option['title']}"},
-              {"app": pid, "source": "prd", "kind": "pr_opened", "subject": feature, "url": pr["html_url"]}])
-      Kestra.outputs({"pr_url": pr["html_url"]})
-
-  - id: tell_me_pr
-    type: io.kestra.plugin.core.http.Request
-    runIf: "{{ (outputs.decide.onResume.choice | trim | upper) != 'NONE' }}"
-    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
-    method: POST
-    headers:
-      Title: "PRD pull request opened"
-      Click: "{{ outputs.open_pr.vars.pr_url }}"
-    body: "PRD for {{ inputs.feature }} is ready to review: {{ outputs.open_pr.vars.pr_url }}"
+      - id: tell_me_pr
+        type: io.kestra.plugin.core.http.Request
+        uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+        method: POST
+        headers:
+          Title: "PRD pull request opened"
+          Click: "{{ outputs.open_pr.vars.pr_url }}"
+        body: "PRD for {{ inputs.feature }} is ready to review: {{ outputs.open_pr.vars.pr_url }}"
+    onDeny:
+      - id: stopped
+        type: io.kestra.plugin.core.log.Log
+        message: "Stopped without a PRD. Reason: {{ outputs.decide.comment }}"
