@@ -248,3 +248,11 @@ in one morning: the South African department was renamed, and the EU replaced it
 - The disclaimer on the site already tells users to confirm with their state vet.
 
 **Lesson:** an official source I can't reach is not a source I can watch. Test from the server, not from my laptop.
+
+## 029: Proved the AI spots a real change, and keep the test page
+
+**Test:** a fake copy of the Finland page in this repo, changed from 1 to 5 days to 1 to 3 days. The AI said YES, pointed at the tapeworm timing in my Finland rules file, and quoted the new sentence. The earlier test (rules still match) correctly said NO.
+
+**Gemini models:** the 2.5 models are closed to new users and the "latest" alias was overloaded. Now it tries 3.5 Flash Lite first (cheap, and enough for a yes or no with a quote), then three backups. Lesson: check the provider's deprecation page, don't guess model names.
+
+**Decision:** keep the test page in the watch list. It stays unchanged, so it costs nothing, and next time I change the prompt or the model I can rerun both tests in 5 minutes.
