@@ -44,6 +44,38 @@ apps:
         expect_status: 404           # a room answering plain HTTP
         expect_text: "Not implemented"
         max_ms: 1500
+      # Contract checks: call each API like the game does, check the field it needs is still there
+      - id: deezer_track
+        url: https://api.deezer.com/track/3135556
+        method: GET
+        expect_status: 200
+        expect_text: '"preview":"https'   # Deezer answers 200 even on errors, so check the clip link
+      - id: deezer_playlists
+        url: https://api.deezer.com/search/playlist?q=rock&limit=1
+        method: GET
+        expect_status: 200
+        expect_text: '"data":[{'          # at least one playlist comes back
+      - id: musicbrainz_search
+        url: https://musicbrainz.org/ws/2/recording?fmt=json&limit=1&query=yesterday
+        method: GET
+        headers:
+          User-Agent: "kestra-product-ops/1.0 (+https://github.com/auroradsm-dev/kestra-product-ops)"
+        expect_status: 200
+        expect_text: '"recordings"'
+      - id: wikipedia_summary
+        url: https://en.wikipedia.org/api/rest_v1/page/summary/Beyonc%C3%A9
+        method: GET
+        headers:
+          User-Agent: "kestra-product-ops/1.0 (+https://github.com/auroradsm-dev/kestra-product-ops)"
+        expect_status: 200
+        expect_text: '"thumbnail"'        # rest_v1 is being deprecated by Wikimedia
+      - id: commons_licence
+        url: https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=extmetadata&titles=File:Example.jpg
+        method: GET
+        headers:
+          User-Agent: "kestra-product-ops/1.0 (+https://github.com/auroradsm-dev/kestra-product-ops)"
+        expect_status: 200
+        expect_text: '"extmetadata"'
     ssl_hosts: [geekasong.com]
     deploy:
       repo: auroradsm-dev/geekasong
@@ -78,3 +110,23 @@ watchers:
     covers: TEST ONLY, fake Finland page to prove the AI spots a real change
     rules: [ZA-EU-FI-dog.json]
     context: [ZA-EU-dog.json]
+  - id: wikimedia_api_changelog
+    app: geekasong
+    url: https://www.mediawiki.org/wiki/Wikimedia_APIs/Changelog
+    covers: Wikipedia and Commons API changes and rate limits
+  - id: restbase_deprecation
+    app: geekasong
+    url: https://www.mediawiki.org/wiki/RESTBase/deprecation
+    covers: the rest_v1 API the faces game uses
+  - id: musicbrainz_api
+    app: geekasong
+    url: https://musicbrainz.org/doc/MusicBrainz_API
+    covers: MusicBrainz API used by the years quiz
+  - id: musicbrainz_rate_limits
+    app: geekasong
+    url: https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting
+    covers: MusicBrainz rate limits and User-Agent rules
+  - id: deezer_dev_faq
+    app: geekasong
+    url: https://support.deezer.com/hc/en-gb/articles/360011538897-Deezer-FAQs-For-Developers
+    covers: Deezer API rules (weak source, Deezer has no changelog)
