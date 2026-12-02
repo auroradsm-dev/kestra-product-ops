@@ -111,3 +111,10 @@ constraints:
 
 expiries:
   GitHub token for Change Watch PRs: 2027-03-02
+
+# ---------------- PRD Evidence Pack ----------------
+# PRDs are opened as pull requests in each product's repo (prd_repo, default: repo) under prd_path (default: docs/prd).
+# The template is catalog/templates/prd.md. Edit it to match your company's format.
+prd:
+  decisions_url: https://raw.githubusercontent.com/auroradsm-dev/kestra-product-ops/main/DECISIONS.md
+  decisions_page: https://github.com/auroradsm-dev/kestra-product-ops/blob/main/DECISIONS.md

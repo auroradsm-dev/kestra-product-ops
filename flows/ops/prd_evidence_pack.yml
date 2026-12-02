@@ -1,0 +1,349 @@
+id: prd_evidence_pack
+namespace: aurora.ops
+description: PM toolkit. Gathers the evidence for one feature, drafts a PRD with options, waits for my decision, then opens it as a pull request in the product's repo.
+
+inputs:
+  - id: product
+    type: STRING
+    description: Product id from pm.yml, for example mypetravel
+  - id: feature
+    type: STRING
+    description: The feature, for example "Rule Builder, more origin countries"
+  - id: problem
+    type: STRING
+    description: One line. The AI expands it and you can rewrite it in the pull request.
+
+tasks:
+  - id: snapshots
+    type: io.kestra.plugin.core.kv.Get
+    key: market_watch_snapshots
+    errorOnMissing: false
+
+  - id: draft
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests pyyaml kestra "psycopg[binary]"
+    env:
+      PRODUCT: "{{ inputs.product }}"
+      FEATURE: "{{ inputs.feature }}"
+      PROBLEM: "{{ inputs.problem }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
+      EXECUTION_ID: "{{ execution.id }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+      snapshots.json: "{{ outputs.snapshots.value ?? '' }}"
+      events.py: "{{ read('lib/events.py') }}"
+    outputFiles:
+      - draft.json
+      - sources.json
+    script: |
+      import datetime as dt, json, os, time, requests, yaml, psycopg
+      from kestra import Kestra
+      from events import record
+
+      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+      pid, feature, problem = os.environ["PRODUCT"].strip(), os.environ["FEATURE"].strip(), os.environ["PROBLEM"].strip()
+      reports = {p.get("id"): p for p in cfg.get("report", {}).get("products", [])}
+      if pid not in reports:
+          raise SystemExit(f"Unknown product '{pid}'. Use one of: {', '.join(k for k in reports if k)}")
+      prod = reports[pid]
+      watch = next((p for p in cfg.get("products", []) if p.get("id") == pid), {})
+      GH = {"Accept": "application/vnd.github+json",
+            "User-Agent": "kestra-product-ops/1.0 (+https://github.com/auroradsm-dev/kestra-product-ops)"}
+
+      sources = []
+      def add(kind, text, label, url=None, body=None):
+          sources.append({"id": f"E{len(sources) + 1}", "kind": kind, "text": str(text)[:600], "label": label,
+                          "url": url, "body": (body or "")[:4000]})
+
+      # Health, market and rules history from the database
+      try:
+          conn = psycopg.connect(host="kestra_postgres", dbname="monitor", user="monitor_app",
+                                 password=os.environ["DB_PASSWORD"], connect_timeout=10)
+          with conn.cursor() as cur:
+              app = prod.get("health_app")
+              if app:
+                  cur.execute("SELECT count(*), count(*) FILTER (WHERE ok) FROM check_results WHERE app = %s "
+                              "AND checked_at > now() - interval '30 days' AND check_id NOT LIKE 'ssl %%'", (app,))
+                  total, good = cur.fetchone()
+                  if total:
+                      add("health", f"{100 * good / total:.1f}% of {total} health checks passed over the last 30 days.", "Health checks, 30 days")
+                  cur.execute("SELECT check_id, count(*), max(reason) FROM check_results WHERE app = %s AND NOT ok "
+                              "AND checked_at > now() - interval '30 days' AND check_id NOT LIKE 'ssl %%' GROUP BY check_id", (app,))
+                  for check, n, reason in cur.fetchall():
+                      add("incident", f"{check} failed {n} time(s) in 30 days. Last reason: {reason}", "Health checks, incidents")
+              cur.execute("SELECT happened_at, source, kind, subject, detail, url FROM events WHERE app = %s "
+                          "AND happened_at > now() - interval '90 days' AND kind IN ('competitor_move', 'page_changed', 'approved', 'rejected', 'pr_opened') "
+                          "AND coalesce(subject, '') NOT LIKE 'test\\_%%' ORDER BY happened_at", (pid,))
+              for at, src, kind, subject, detail, url in cur.fetchall():
+                  day = at.strftime("%d %b %Y")
+                  if kind == "competitor_move":
+                      add("competitor_move", f"{subject}: {detail}", f"Market Watch, {day}", url)
+                  elif kind == "page_changed":
+                      add("rule_change", f"Watched page {subject} changed.", f"Change Watch, {day}", url)
+                  else:
+                      add("approval", f"Rule change for {subject}: {kind.replace('_', ' ')}.", f"Change Watch approvals, {day}", url)
+          conn.close()
+      except Exception as ex:
+          print(f"Database not reachable: {ex}")
+
+      # Competitor pages, current copy (from Market Watch)
+      try:
+          snaps = json.loads(open("snapshots.json", encoding="utf-8").read() or "{}")
+      except ValueError:
+          snaps = {}
+      for comp in watch.get("competitors", []):
+          for i, url in enumerate(comp.get("pages", [])):
+              body = snaps.get(f"{pid}/{comp['id']}/{i}")
+              if body:
+                  add("competitor_page", f"Current copy of {comp['name']}'s page.", f"{comp['name']}, competitor page", url, body)
+
+      # Risks, parked decisions, constraints
+      for r in cfg.get("risks", []):
+          if r.get("product", "").lower() == prod["name"].lower():
+              add("risk", f"Risk: {r['risk']} Mitigation: {r['mitigation']}", "Risk register (pm.yml)")
+      for pk in cfg.get("parked", []):
+          if pk.get("product", "").lower() == prod["name"].lower():
+              add("parked", f"Parked: {pk['item']}. Revisit when: {pk['revisit_when']}", "Parked decisions (pm.yml)")
+      for c in cfg.get("constraints", []):
+          add("constraint", c, "Constraints (pm.yml)")
+
+      # Roadmap issues
+      repo = prod.get("repo")
+      if repo:
+          try:
+              r = requests.get(f"https://api.github.com/repos/{repo}/issues", headers=GH,
+                               params={"state": "all", "per_page": 100}, timeout=30)
+              r.raise_for_status()
+              for i in r.json():
+                  if "pull_request" in i:
+                      continue
+                  labels = ", ".join(l["name"] for l in i.get("labels", [])) or "no label"
+                  add("issue", f"Issue ({i['state']}, {labels}): {i['title']}. {(i.get('body') or '')[:300]}",
+                      f"Roadmap issue #{i['number']}", i["html_url"])
+          except Exception as ex:
+              print(f"GitHub not reachable: {ex}")
+
+      # Decisions already on file
+      durl = (cfg.get("prd") or {}).get("decisions_url")
+      if durl:
+          try:
+              r = requests.get(durl, timeout=30)
+              r.raise_for_status()
+              for line in r.text.splitlines():
+                  if line.startswith("## "):
+                      add("decision", line[3:].strip(), "Decision log", (cfg.get("prd") or {}).get("decisions_page"))
+          except Exception as ex:
+              print(f"Decision log not reachable: {ex}")
+
+      print(f"Gathered {len(sources)} sources")
+      ids = {s["id"]: s for s in sources}
+      listing = "\n".join(f"{s['id']} [{s['kind']}] {s['label']}: {s['text']}"
+                          + (f"\n    PAGE TEXT: {s['body'][:2500]}" if s["kind"] == "competitor_page" else "")
+                          for s in sources)
+
+      prompt = (
+          f"You help a product manager write a PRD for the product '{prod['name']}'.\n"
+          f"Feature: {feature}\nThe PM's one line problem: {problem}\n\n"
+          "Below are the only sources you may use, each with an id like E3.\n"
+          "Rules:\n"
+          "- Every evidence and context line must cite at least one source id.\n"
+          "- When you cite a competitor_page, add a quote copied word for word from its PAGE TEXT.\n"
+          "- Say plainly when evidence is missing, for example no customer data. Never invent users, numbers or quotes.\n"
+          "- Plain sentences, no hype, no adjectives you can't back with a source.\n"
+          "- Give 2 or 3 genuinely different options with honest pros and cons. Do not pick one.\n"
+          "- Success measures must fit the product's stage given the constraints.\n\n"
+          'Reply only with JSON: {"problem": "3 to 5 sentences", '
+          '"evidence": [{"text": "...", "sources": ["E1"], "quote": "optional"}], '
+          '"context": [{"text": "...", "sources": ["E2"]}], '
+          '"options": [{"id": "A", "title": "...", "what": "...", "pros": "...", "cons": "...", "sources": ["E3"]}], '
+          '"success_measures": ["..."], "open_questions": ["..."]}\n\n'
+          f"SOURCES:\n{listing}"
+      )
+      resp, model = None, None
+      for model in cfg.get("ai", {}).get("models", []):
+          for attempt in range(2):
+              resp = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                   headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
+                                   json={"contents": [{"parts": [{"text": prompt}]}],
+                                         "generationConfig": {"responseMimeType": "application/json", "temperature": 0.2}},
+                                   timeout=180)
+              if resp.status_code in (429, 500, 502, 503, 504) and attempt < 1:
+                  time.sleep(20)
+                  continue
+              break
+          if resp.ok:
+              print(f"Answered by {model}")
+              break
+          print(f"{model} failed ({resp.status_code}), trying the next model")
+      resp.raise_for_status()
+      data = resp.json()
+      u = data.get("usageMetadata", {})
+      record([{"app": pid, "source": "prd", "kind": "ai_call", "subject": feature, "model": model,
+               "tokens_in": u.get("promptTokenCount"), "tokens_out": u.get("candidatesTokenCount")}])
+      draft = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+
+      # No source, no line. Competitor claims also need a real quote.
+      dropped = 0
+      def keep(item, need_source=True):
+          global dropped
+          srcs = [s for s in item.get("sources", []) if s in ids]
+          if need_source and not srcs:
+              dropped += 1
+              return None
+          q = (item.get("quote") or "").strip()
+          for s in srcs if need_source else []:
+              if ids[s]["kind"] == "competitor_page" and (not q or q not in ids[s]["body"]):
+                  dropped += 1
+                  return None
+          item["sources"] = srcs
+          return item
+      draft["evidence"] = [x for x in (keep(i) for i in draft.get("evidence", [])) if x]
+      draft["context"] = [x for x in (keep(i) for i in draft.get("context", [])) if x]
+      draft["options"] = [x for x in (keep(i, need_source=False) for i in draft.get("options", [])) if x][:3]
+      for n, o in enumerate(draft["options"]):
+          o["id"] = "ABC"[n]
+      draft["dropped"] = dropped
+      if len(draft["options"]) < 2:
+          raise SystemExit("The AI did not give at least two usable options. Run it again or reword the problem.")
+
+      json.dump(draft, open("draft.json", "w", encoding="utf-8"), ensure_ascii=False)
+      json.dump(sources, open("sources.json", "w", encoding="utf-8"), ensure_ascii=False)
+      options_text = "\n".join(f"{o['id']}: {o['title']}" for o in draft["options"])
+      print(f"{len(draft['evidence'])} evidence lines kept, {dropped} dropped\n{options_text}")
+      record([{"app": pid, "source": "prd", "kind": "prd_drafted", "subject": feature,
+               "detail": f"{len(sources)} sources, {len(draft['evidence'])} evidence lines, {dropped} dropped"}])
+      Kestra.outputs({"options": options_text, "evidence_lines": len(draft["evidence"]), "dropped": dropped})
+
+  - id: ask_me
+    type: io.kestra.plugin.core.http.Request
+    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+    method: POST
+    headers:
+      Title: "PRD options ready"
+      Tags: memo
+      Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/prd_evidence_pack/{{ execution.id }}"
+    body: "{{ inputs.feature }}\n\n{{ outputs.draft.vars.options }}\n\nTap to read the full options and decide in Kestra."
+
+  - id: decide
+    type: io.kestra.plugin.core.flow.Pause
+    onResume:
+      - id: choice
+        type: STRING
+        description: "A, B or C. Type none to stop without a PRD."
+      - id: reasoning
+        type: STRING
+        description: Why this option, in your own words. It goes into the Decision section.
+
+  - id: stopped
+    type: io.kestra.plugin.core.log.Log
+    runIf: "{{ (outputs.decide.onResume.choice | trim | upper) == 'NONE' }}"
+    message: "Stopped without a PRD. Reason: {{ outputs.decide.onResume.reasoning }}"
+
+  - id: open_pr
+    type: io.kestra.plugin.scripts.python.Script
+    runIf: "{{ (outputs.decide.onResume.choice | trim | upper) != 'NONE' }}"
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests pyyaml kestra "psycopg[binary]"
+    env:
+      PRODUCT: "{{ inputs.product }}"
+      FEATURE: "{{ inputs.feature }}"
+      PROBLEM: "{{ inputs.problem }}"
+      CHOICE: "{{ outputs.decide.onResume.choice }}"
+      REASONING: "{{ outputs.decide.onResume.reasoning }}"
+      GH_TOKEN: "{{ secret('GITHUB_PR_TOKEN') }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+      template.md: "{{ read('templates/prd.md') }}"
+      draft.json: "{{ read(outputs.draft.outputFiles['draft.json']) }}"
+      sources.json: "{{ read(outputs.draft.outputFiles['sources.json']) }}"
+      events.py: "{{ read('lib/events.py') }}"
+    script: |
+      import base64, datetime as dt, json, os, re, requests, yaml
+      from kestra import Kestra
+      from events import record
+
+      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+      draft = json.load(open("draft.json", encoding="utf-8"))
+      sources = {s["id"]: s for s in json.load(open("sources.json", encoding="utf-8"))}
+      pid, feature = os.environ["PRODUCT"].strip(), os.environ["FEATURE"].strip()
+      prod = next(p for p in cfg["report"]["products"] if p.get("id") == pid)
+      owner = cfg.get("owner", "the PM")
+      choice = os.environ["CHOICE"].strip().upper()[:1]
+      option = next((o for o in draft["options"] if o["id"] == choice), None)
+      if not option:
+          raise SystemExit(f"'{os.environ['CHOICE']}' is not one of the options ({', '.join(o['id'] for o in draft['options'])}). Run again and pick a letter.")
+      today = dt.date.today().isoformat()
+
+      def cite(ids):
+          return " " + " ".join(f"[{i}]" for i in ids) if ids else ""
+      def bullets(items):
+          return "\n".join(f"- {i['text']}" + (f' "{i["quote"]}"' if i.get("quote") else "") + cite(i.get("sources")) for i in items) or "- None found."
+
+      used = sorted({s for part in ("evidence", "context", "options") for i in draft.get(part, []) for s in i.get("sources", [])},
+                    key=lambda x: int(x[1:]))
+      fill = {
+          "feature": feature, "product": prod["name"], "owner": owner, "date": today,
+          "problem": f"{draft.get('problem', '')}\n\n*Drafted from the one line: \"{os.environ['PROBLEM'].strip().rstrip('.')}\". Rewrite it if it's not how you'd say it.*",
+          "evidence": bullets(draft.get("evidence", [])) + (f"\n\n*{draft['dropped']} AI line(s) dropped: no valid source or quote.*" if draft.get("dropped") else ""),
+          "options": "\n\n".join(f"### {o['id']}. {o['title']}\n\n{o.get('what', '')}\n\n**For:** {o.get('pros', '')}\n\n**Against:** {o.get('cons', '')}{cite(o.get('sources'))}"
+                                 for o in draft["options"]),
+          "decision": f"**Option {option['id']}: {option['title']}.**\n\n{os.environ['REASONING'].strip()}\n\n*Decided by {owner} on {today}, in Kestra.*",
+          "success": "\n".join(f"- {m}" for m in draft.get("success_measures", [])) + "\n\n*Suggested by AI. Adjust before merging.*",
+          "context": bullets(draft.get("context", [])),
+          "questions": "\n".join(f"- {q}" for q in draft.get("open_questions", [])) or "- None.",
+          "sources": "\n".join(f"- **{i}** {sources[i]['label']}: {sources[i]['text'][:200]}" + (f" ([link]({sources[i]['url']}))" if sources[i].get("url") else "")
+                               for i in used) or "- None.",
+      }
+      doc = open("template.md", encoding="utf-8").read()
+      for k, v in fill.items():
+          doc = doc.replace(f"[[{k}]]", v)
+
+      repo = prod.get("prd_repo") or prod.get("repo")
+      path = (prod.get("prd_path") or "docs/prd").strip("/")
+      slug = re.sub(r"[^a-z0-9]+", "-", feature.lower()).strip("-")[:50]
+      API = f"https://api.github.com/repos/{repo}"
+      H = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json",
+           "X-GitHub-Api-Version": "2022-11-28"}
+      def gh(method, p, **kw):
+          r = requests.request(method, f"{API}{p}", headers=H, timeout=30, **kw)
+          if not r.ok:
+              raise SystemExit(f"GitHub {method} {p} failed: {r.status_code} {r.text[:300]}. "
+                               f"Check the token can write to {repo}.")
+          return r.json()
+      base = gh("GET", "/git/ref/heads/main")["object"]["sha"]
+      branch = f"prd/{slug}-{os.environ['EXECUTION_ID'][:8]}"
+      gh("POST", "/git/refs", json={"ref": f"refs/heads/{branch}", "sha": base})
+      file_path = f"{path}/{today}-{slug}.md"
+      gh("PUT", f"/contents/{file_path}", json={"message": f"PRD: {feature}", "branch": branch,
+                                                "content": base64.b64encode(doc.encode("utf-8")).decode()})
+      pr = gh("POST", "/pulls", json={
+          "title": f"PRD: {feature}", "head": branch, "base": "main",
+          "body": (f"Evidence, options and suggestions drafted by Kestra Product Ops from {len(used)} sources, every line cited.\n\n"
+                   f"**Decision:** Option {option['id']}, {option['title']}, by {owner}.\n\n"
+                   f"Read it, rewrite anything that isn't yours, then merge.")})
+      print(pr["html_url"])
+      record([{"app": pid, "source": "prd", "kind": "prd_decided", "subject": feature, "detail": f"Option {option['id']}: {option['title']}"},
+              {"app": pid, "source": "prd", "kind": "pr_opened", "subject": feature, "url": pr["html_url"]}])
+      Kestra.outputs({"pr_url": pr["html_url"]})
+
+  - id: tell_me_pr
+    type: io.kestra.plugin.core.http.Request
+    runIf: "{{ (outputs.decide.onResume.choice | trim | upper) != 'NONE' }}"
+    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+    method: POST
+    headers:
+      Title: "PRD pull request opened"
+      Click: "{{ outputs.open_pr.vars.pr_url }}"
+    body: "PRD for {{ inputs.feature }} is ready to review: {{ outputs.open_pr.vars.pr_url }}"
