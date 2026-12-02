@@ -20,6 +20,7 @@ I make the decisions. AI helps me build and learn. Every decision, with the opti
 **Product**
 
 * **Market Watch, weekly.** Competitor pages and App Store listings, compared with last week. Each real change is labelled (pricing, feature, positioning, hiring), with one line on what it means for my product and a quote to prove it.
+* **PRD Evidence Pack, on demand.** I give it a feature and a one line problem. It gathers the evidence it already has, drafts the problem, two or three options, success measures and open questions, and emails me the draft. Every line cites a source. I pick the option and write why, and the PRD opens as a pull request in the product's repo. See the first ones for [one app](https://github.com/auroradsm-dev/mypettravel/tree/main/docs/prd) and [the other](https://github.com/auroradsm-dev/geekasong/tree/main/docs/prd).
 * **Weekly Product report, every Monday.** One email: what needs my decision (with approve buttons), health with incident impact, a Now, Next, Later roadmap board from GitHub issues, competitor moves, risks and parked decisions, and what the AI cost me.
 
 **Plumbing**
@@ -77,6 +78,7 @@ The product workflows are a kit. You change config, not flows.
 4. **Describe your apps.** Edit [`catalog/catalog.yml`](catalog/catalog.yml) with your health checks. Mark API checks for services you don't own with `third_party: true`.
 5. **Add your secrets:** `GEMINI_API_KEY`, `NTFY_TOPIC`, `MONITOR_DB_PASSWORD`, plus `REPORT_SENDER`, `REPORT_SMTP_PASSWORD`, `REPORT_TO` and `REPORT_CONTACT` for the email. `GITHUB_PR_TOKEN` and `HEALTHCHECKS_URL` are optional.
 6. **Label your GitHub issues** `now`, `next` and `later`. That's your roadmap board.
+7. **Adapt the PRD template** in [`catalog/templates/prd.md`](catalog/templates/prd.md) to your company's format. PRDs open in each product's repo under `docs/prd`, or wherever `prd_path` says.
 
 Tips from building it:
 
@@ -130,6 +132,7 @@ DECISIONS.md          every decision, in my own words
 * **032:** watching the APIs I depend on, in two layers
 * **033:** the product workflows are a kit
 * **034:** the Weekly Product report, and the six designs I threw away
+* **035:** PRD Evidence Pack: AI drafts the evidence and options, I make the call
 
 ## What I learned
 
@@ -145,4 +148,4 @@ DECISIONS.md          every decision, in my own words
 
 1. **A first contribution to the Kestra docs**, from something I found while building this
 2. **Change Watch for any repo:** move the last hardcoded pieces into the catalog
-3. **Later:** release pipeline, incident triage, Voice of the Customer once there are users, and a PRD evidence pack
+3. **Later:** release pipeline, incident triage, and Voice of the Customer once there are users
