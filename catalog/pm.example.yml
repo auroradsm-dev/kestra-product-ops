@@ -24,13 +24,18 @@ report:
   ai_prices_usd_per_million:
     default: {in: 1.50, out: 7.50}
   products:
-    - name: Acme Notes
+    - id: acme_notes
+      name: Acme Notes
       health_app: acme_notes      # the app id in catalog.yml, if you use the health checks
       repo: your-org/acme-notes   # roadmap = GitHub issues labelled now, next, later
+      color: "#2563eb"
+      users_per_hour: 120         # incident impact: users affected per hour of downtime
+      revenue_per_hour_eur: 40    # incident impact: revenue lost per hour of downtime
 
 risks:
   - product: Acme Notes
     risk: What could go wrong.
+    checks: [site]               # health checks this risk covers; its mitigation shows on incidents
     mitigation: What you do about it.
     review_by: 2027-01-31
 

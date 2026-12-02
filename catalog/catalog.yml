@@ -46,16 +46,19 @@ apps:
         max_ms: 1500
       # Contract checks: call each API like the game does, check the field it needs is still there
       - id: deezer_track
+        third_party: true
         url: https://api.deezer.com/track/3135556
         method: GET
         expect_status: 200
         expect_text: '"preview":"https'   # Deezer answers 200 even on errors, so check the clip link
       - id: deezer_playlists
+        third_party: true
         url: https://api.deezer.com/search/playlist?q=rock&limit=1
         method: GET
         expect_status: 200
         expect_text: '"data":[{'          # at least one playlist comes back
       - id: musicbrainz_search
+        third_party: true
         url: https://musicbrainz.org/ws/2/recording?fmt=json&limit=1&query=yesterday
         method: GET
         headers:
@@ -63,6 +66,7 @@ apps:
         expect_status: 200
         expect_text: '"recordings"'
       - id: wikipedia_summary
+        third_party: true
         url: https://en.wikipedia.org/api/rest_v1/page/summary/Beyonc%C3%A9
         method: GET
         headers:
@@ -70,6 +74,7 @@ apps:
         expect_status: 200
         expect_text: '"thumbnail"'        # rest_v1 is being deprecated by Wikimedia
       - id: commons_licence
+        third_party: true
         url: https://commons.wikimedia.org/w/api.php?action=query&format=json&prop=imageinfo&iiprop=extmetadata&titles=File:Example.jpg
         method: GET
         headers:

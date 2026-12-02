@@ -34,7 +34,7 @@ products:
         name: TuneBack
         pages: [https://apps.apple.com/app/id6755552656]   # KaraFun and HITSTER block bots, App Store listings don't
 
-# ---------------- Weekly PM report ----------------
+# ---------------- Weekly Product report ----------------
 report:
   uptime_target: 99.5          # percent of checks passing per week
   stale_days: 14               # a "now" issue untouched this long is roadmap drift
@@ -42,26 +42,39 @@ report:
     gemini-3.5-flash-lite: {in: 0.30, out: 2.50}
     default: {in: 1.50, out: 7.50}
   products:
-    - name: Mypetravel
+    - id: mypetravel
+      name: Mypetravel
       health_app: mypetravel
       repo: auroradsm-dev/mypettravel
-    - name: Geekasong
+      color: "#14928f"
+      users_per_hour: 0          # incident impact: users affected per hour of downtime
+      revenue_per_hour_eur: 0    # incident impact: revenue lost per hour of downtime
+    - id: geekasong
+      name: Geekasong
       health_app: geekasong
       repo: auroradsm-dev/geekasong
-    - name: Kestra Product Ops
+      color: "#d14b8f"
+      users_per_hour: 0
+      revenue_per_hour_eur: 0
+    - id: kestra_product_ops
+      name: Kestra Product Ops
       repo: auroradsm-dev/kestra-product-ops
+      color: "#7c63e0"
 
 risks:
   - product: Geekasong
     risk: Wikimedia removes rest_v1 and the faces game loses its photos.
+    checks: [wikipedia_summary]
     mitigation: Issue open to move to the main Wikipedia API. Docs watcher on the deprecation page.
     review_by: 2026-12-31
   - product: Geekasong
     risk: Deezer changes or closes its public API with no notice. Deezer also runs its own party quizzes.
+    checks: [deezer_track, deezer_playlists]
     mitigation: Hourly contract checks on previews and playlists. Deezer quizzes in Market Watch.
     review_by: 2027-01-31
   - product: Geekasong
     risk: MusicBrainz busy means the years quiz can show remaster years as answers.
+    checks: [musicbrainz_search]
     mitigation: Issue open to skip the song instead.
     review_by: 2027-01-31
   - product: Mypetravel
