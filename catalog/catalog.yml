@@ -71,11 +71,6 @@ watchers:
     url: https://www.ruokavirasto.fi/en/themes/import-and-export/import/animals-and-animal-products/animals-and-gametes/dogs-cats-and-ferrets/non-commercial-movement
     covers: Finland tapeworm treatment and entry rules
     rules: [ZA-EU-dog.json, ZA-EU-FI-dog.json]
-  - id: za_export_wc
-    app: mypetravel
-    url: https://www.westerncape.gov.za/home-page-feature/what-veterinary-health-certificate
-    covers: South Africa export certificate (provincial stand in)
-    rules: [ZA-EU-dog.json]
   - id: test_fi_fake
     app: mypetravel
     url: https://raw.githubusercontent.com/auroradsm-dev/kestra-product-ops/main/tests/change_watch/fake_fi_page.html

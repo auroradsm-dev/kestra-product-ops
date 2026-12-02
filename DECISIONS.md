@@ -236,3 +236,15 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Tested:** faked a change on the Finland page. The AI said the rules still match, which is correct: the live page says 1 to 5 days, and so do my rules.
 
 **Also:** pages are tried 3 times before I'm told one is unreachable. The Western Cape page gave a one off 404.
+
+## 028: Drop the South Africa export page
+
+**Decision:** Change Watch no longer watches the Western Cape Department of Agriculture page. This replaces the Western Cape stand in from decision 025.
+
+**Why:**
+- The site blocks my server. It returns 404 to my Hetzner server whatever the user agent, over IPv4, and it has no IPv6. Browsers get the page. I tested from the server to be sure.
+- Getting round a site that blocks me (a proxy in South Africa) costs money, adds a moving part, and isn't something I want in a public repo.
+- The rules that can break a trip are the EU entry rules, and I watch those. The South African side is a process: a state vet signs the certificate. It rarely changes.
+- The disclaimer on the site already tells users to confirm with their state vet.
+
+**Lesson:** an official source I can't reach is not a source I can watch. Test from the server, not from my laptop.
