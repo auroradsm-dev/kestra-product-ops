@@ -115,7 +115,7 @@ tasks:
     beforeCommands:
       - pip install -q requests kestra
     env:
-      MODELS: gemini-2.5-flash,gemini-2.5-flash-lite,gemini-flash-latest
+      MODELS: gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.6-flash,gemini-flash-latest
       GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
       RULES: "{{ inputs.watcher.rules | join(',') }}"
       MESSAGE: "{{ outputs.fetch.vars.message }}"
