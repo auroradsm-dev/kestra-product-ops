@@ -42,6 +42,8 @@ tasks:
               try:
                   r = requests.get(url, timeout=30, headers={"User-Agent": UA, "Accept-Language": "en"})
                   r.raise_for_status()
+                  if "charset" not in r.headers.get("Content-Type", "").lower():
+                      r.encoding = "utf-8"  # pages that don't declare one (like the App Store) are UTF-8
                   soup = BeautifulSoup(r.text, "html.parser")
                   for tag in soup(["script", "style", "noscript", "svg"]):
                       tag.decompose()
