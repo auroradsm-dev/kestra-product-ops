@@ -115,7 +115,7 @@ tasks:
     beforeCommands:
       - pip install -q requests kestra
     env:
-      MODEL: gemini-flash-latest
+      MODELS: gemini-2.5-flash,gemini-2.5-flash-lite,gemini-flash-latest
       GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
       RULES: "{{ inputs.watcher.rules | join(',') }}"
       MESSAGE: "{{ outputs.fetch.vars.message }}"
@@ -151,19 +151,25 @@ tasks:
               + "\n\n".join(f"RULES FILE {name}:\n{body}" for name, body in rules.items())
           )
           import time
-          for attempt in range(3):
-              resp = requests.post(
-                  f"https://generativelanguage.googleapis.com/v1beta/models/{os.environ['MODEL']}:generateContent",
-                  headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
-                  json={"contents": [{"parts": [{"text": prompt}]}],
-                        "generationConfig": {"responseMimeType": "application/json", "temperature": 0}},
-                  timeout=120,
-              )
-              if resp.status_code in (429, 500, 502, 503, 504) and attempt < 2:
-                  print(f"Gemini busy ({resp.status_code}), try {attempt + 1} of 3")
-                  time.sleep(20 * (attempt + 1))
-                  continue
-              break
+          resp = None
+          for model in [m.strip() for m in os.environ["MODELS"].split(",") if m.strip()]:
+              for attempt in range(2):
+                  resp = requests.post(
+                      f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                      headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
+                      json={"contents": [{"parts": [{"text": prompt}]}],
+                            "generationConfig": {"responseMimeType": "application/json", "temperature": 0}},
+                      timeout=120,
+                  )
+                  if resp.status_code in (429, 500, 502, 503, 504) and attempt < 1:
+                      print(f"{model} busy ({resp.status_code}), retrying in 20s")
+                      time.sleep(20)
+                      continue
+                  break
+              if resp.ok:
+                  print(f"Answered by {model}")
+                  break
+              print(f"{model} failed ({resp.status_code}), trying the next model")
           resp.raise_for_status()
           answer = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
 
