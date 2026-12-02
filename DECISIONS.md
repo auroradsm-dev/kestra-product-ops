@@ -264,3 +264,21 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Decision:** each watcher lists the files it may edit (rules) and files it can only read (context). The EU file is context for country pages. Code drops any edit to a context file.
 
 **Lesson:** checking that the AI's facts are true is not enough. I also need to check it is allowed to touch what it touches. And the approval step earned its place on the first real test.
+
+## 032: Geekasong Dependency Watch, two layers
+
+**Decision:** Geekasong's APIs are watched two ways.
+1. **Contract checks, hourly:** call Deezer, MusicBrainz, Wikipedia and Commons the way the game does, and check the field the game needs is still there (the Deezer preview clip, MusicBrainz recordings, the Wikipedia thumbnail, Commons licence info). Tells me it's broken now.
+2. **Docs watchers, daily:** the pages where those services announce changes. Quotes only, no AI, because Geekasong has no rules files to compare against. Tells me it will break soon.
+
+**Why both:**
+- Deezer has no official changelog. A contract check is the only way I'll know if they change something.
+- Deezer answers 200 even on errors, so I check the text, not the status.
+- Wikimedia is deprecating rest_v1, the API my faces game uses. The docs watcher is how I'll hear the shutdown date.
+- MusicBrainz and Wikimedia ask callers to identify themselves. Every check and watcher now sends a User-Agent with this repo's link.
+
+**Trade off:** if Deezer or Wikipedia has an outage, I get alerted every hour until it's back. Noisier than my own sites, but a broken dependency is a broken game (decision 011).
+
+**Found on day one:**
+- Wikimedia says rest_v1 will eventually be removed. Moving the faces game off it is now on the Geekasong roadmap.
+- MusicBrainz returned "server busy" on the first run, from both my server and my Mac. A real outage, caught in the first hour. If it keeps flapping, the check gets retries before it alerts.
