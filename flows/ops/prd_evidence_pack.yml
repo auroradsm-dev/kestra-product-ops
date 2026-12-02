@@ -34,6 +34,7 @@ tasks:
       DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
       GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
       EXECUTION_ID: "{{ execution.id }}"
+      RUN_URL: "https://ops.geekasong.com/ui/main/executions/aurora.ops/prd_evidence_pack/{{ execution.id }}"
     inputFiles:
       pm.yml: "{{ read('pm.yml') }}"
       snapshots.json: "{{ outputs.snapshots.value ?? '' }}"
@@ -41,8 +42,9 @@ tasks:
     outputFiles:
       - draft.json
       - sources.json
+      - draft.html
     script: |
-      import datetime as dt, json, os, time, requests, yaml, psycopg
+      import datetime as dt, html, json, os, time, requests, yaml, psycopg
       from kestra import Kestra
       from events import record
 
@@ -218,7 +220,64 @@ tasks:
       print(f"{len(draft['evidence'])} evidence lines kept, {dropped} dropped\n{options_text}")
       record([{"app": pid, "source": "prd", "kind": "prd_drafted", "subject": feature,
                "detail": f"{len(sources)} sources, {len(draft['evidence'])} evidence lines, {dropped} dropped"}])
-      Kestra.outputs({"options": options_text, "evidence_lines": len(draft["evidence"]), "dropped": dropped})
+      # Readable draft for the inbox: the decision is the only step left for Kestra
+      e = html.escape
+      INK, BODY, MUTED, LINK = "#111827", "#374151", "#4b5563", "#5b47c4"
+      def cites(srcs):
+          return " ".join(f'<span style="color:{MUTED};font-size:13px;">[{e(x)}]</span>' for x in srcs or [])
+      def lines(items):
+          return "".join(f'<li style="margin:0 0 8px 0;">{e(i["text"])}'
+                         + (f' <i style="color:{MUTED};">"{e(i["quote"])}"</i>' if i.get("quote") else "")
+                         + f' {cites(i.get("sources"))}</li>' for i in items) or "<li>None found.</li>"
+      def sec(title, inner):
+          return (f'<tr><td style="padding:30px 20px 0 20px;"><div style="font-size:20px;font-weight:700;color:{INK};">{e(title)}</div>'
+                  f'{inner}</td></tr>')
+      opts = ""
+      for o in draft["options"]:
+          opts += (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;background:#f5f3ff;border-radius:10px;"><tr><td style="padding:16px;">'
+                   f'<div style="font-size:17px;font-weight:700;color:{INK};">Option {e(o["id"])}: {e(o["title"])}</div>'
+                   f'<p style="margin:6px 0 0 0;font-size:15px;color:{BODY};">{e(o.get("what", ""))}</p>'
+                   f'<p style="margin:8px 0 0 0;font-size:15px;color:{BODY};"><b style="color:#166b45;">For:</b> {e(o.get("pros", ""))}</p>'
+                   f'<p style="margin:4px 0 0 0;font-size:15px;color:{BODY};"><b style="color:#8a5a0a;">Against:</b> {e(o.get("cons", ""))} {cites(o.get("sources"))}</p>'
+                   '</td></tr></table>')
+      used = sorted({x for part in ("evidence", "context", "options") for i in draft.get(part, []) for x in i.get("sources", [])}, key=lambda x: int(x[1:]))
+      srcs = "".join(f'<li style="margin:0 0 6px 0;"><b>{e(x)}</b> {e(ids[x]["label"])}: {e(ids[x]["text"][:160])}'
+                     + (f' <a href="{e(ids[x]["url"])}" style="color:{LINK};">link</a>' if ids[x].get("url") else "") + "</li>" for x in used)
+      run = os.environ["RUN_URL"]
+      page = ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>'
+              '<body style="margin:0;padding:0;background:#eef1f5;color:#1f2937;font-family:\'Segoe UI\',-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.65;">'
+              '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1f5;"><tr><td align="center" style="padding:20px 6px 36px 6px;">'
+              '<table role="presentation" width="620" cellpadding="0" cellspacing="0" style="max-width:620px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;">'
+              f'<tr><td style="padding:32px 20px 0 20px;"><div style="font-size:14px;color:{MUTED};">PRD draft for {e(prod["name"])}, waiting for your decision</div>'
+              f'<div style="font-size:26px;font-weight:700;line-height:1.25;color:{INK};margin-top:4px;">{e(feature)}</div>'
+              f'<p style="margin:16px 0 0 0;font-size:17px;color:{INK};">{e(draft.get("problem", ""))}</p></td></tr>'
+              + sec("Evidence", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">{lines(draft["evidence"])}</ul>'
+                    + (f'<p style="margin:8px 0 0 0;font-size:13px;color:{MUTED};">{dropped} AI line(s) dropped: no valid source or quote.</p>' if dropped else ""))
+              + sec("Options", opts)
+              + sec("Suggested success measures", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">' + "".join(f"<li>{e(m)}</li>" for m in draft.get("success_measures", [])) + "</ul>")
+              + sec("Context", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">{lines(draft["context"])}</ul>')
+              + sec("Open questions", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">' + "".join(f"<li>{e(q)}</li>" for q in draft.get("open_questions", [])) + "</ul>")
+              + sec("Your decision", f'<p style="margin:8px 0 0 0;font-size:15px;color:{BODY};">Pick A, B or C, or none to stop, and write why in your own words. Your reasoning becomes the Decision section of the PRD.</p>'
+                    f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr><td style="background:#6d55d6;border-radius:8px;">'
+                    f'<a href="{e(run)}" style="display:inline-block;padding:11px 20px;color:#ffffff;font-size:16px;font-weight:600;text-decoration:none;">Decide in Kestra</a></td></tr></table>')
+              + sec("Sources", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:13px;color:{MUTED};">{srcs}</ul>')
+              + f'<tr><td style="padding:24px 20px 30px 20px;font-size:13px;color:#6b7280;">Drafted by Kestra Product Ops from {len(sources)} sources. Every line cites one. The decision is yours.</td></tr>'
+              '</table></td></tr></table></body></html>')
+      open("draft.html", "w", encoding="utf-8").write(page)
+      Kestra.outputs({"options": options_text, "evidence_lines": len(draft["evidence"]), "dropped": dropped,
+                      "subject": f"PRD draft: {feature}, your decision"})
+
+  - id: email_draft
+    type: io.kestra.plugin.notifications.mail.MailSend
+    host: smtp.gmail.com
+    port: 465
+    transportStrategy: SMTPS
+    username: "{{ secret('REPORT_SENDER') }}"
+    password: "{{ secret('REPORT_SMTP_PASSWORD') }}"
+    from: "Kestra Product Ops <{{ secret('REPORT_SENDER') }}>"
+    to: "{{ secret('REPORT_TO') }}"
+    subject: "{{ outputs.draft.vars.subject }}"
+    htmlTextContent: "{{ read(outputs.draft.outputFiles['draft.html']) }}"
 
   - id: ask_me
     type: io.kestra.plugin.core.http.Request
@@ -228,7 +287,7 @@ tasks:
       Title: "PRD options ready"
       Tags: memo
       Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/prd_evidence_pack/{{ execution.id }}"
-    body: "{{ inputs.feature }}\n\n{{ outputs.draft.vars.options }}\n\nTap to read the full options and decide in Kestra."
+    body: "PRD draft for {{ inputs.feature }} is in your inbox, with the full options. Decide in Kestra when you're ready.\n\n{{ outputs.draft.vars.options }}"
 
   - id: decide
     type: io.kestra.plugin.core.flow.Pause
