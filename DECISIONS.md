@@ -256,3 +256,11 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Gemini models:** the 2.5 models are closed to new users and the "latest" alias was overloaded. Now it tries 3.5 Flash Lite first (cheap, and enough for a yes or no with a quote), then three backups. Lesson: check the provider's deprecation page, don't guess model names.
 
 **Decision:** keep the test page in the watch list. It stays unchanged, so it costs nothing, and next time I change the prompt or the model I can rerun both tests in 5 minutes.
+
+## 031: A country page can only edit its own country file
+
+**What happened:** in the PR test, the AI read a Finland sentence and edited both the Finland rules file and the base EU file. The base file applies to every EU country. Every code check passed (real quote, right old value, same type). The mistake was scope: right fact, wrong file. I caught it at approval.
+
+**Decision:** each watcher lists the files it may edit (rules) and files it can only read (context). The EU file is context for country pages. Code drops any edit to a context file.
+
+**Lesson:** checking that the AI's facts are true is not enough. I also need to check it is allowed to touch what it touches. And the approval step earned its place on the first real test.
