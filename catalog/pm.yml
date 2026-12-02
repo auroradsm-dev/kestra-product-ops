@@ -30,6 +30,6 @@ products:
       - id: songtrivia2
         name: SongTrivia2
         pages: [https://songtrivia2.io]
-      - id: karafun
-        name: KaraFun
-        pages: [https://www.karafun.com]
+      - id: tuneback
+        name: TuneBack
+        pages: [https://apps.apple.com/app/id6755552656]   # KaraFun and HITSTER block bots, App Store listings don't
