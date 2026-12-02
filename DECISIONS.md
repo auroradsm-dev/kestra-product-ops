@@ -303,3 +303,19 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Found on day one:** Petport, the closest competitor, covers only dogs flying US to UK on British Airways, $9.99 a month. Nobody covers South Africa to the EU.
 
 **Bug caught:** the App Store page doesn't declare its character set, so quotes came out garbled. Pages without one are now read as UTF-8.
+
+## 034: Weekly Product report, an actionable email
+
+**Decision:** every Monday, one HTML email covers all my products: a short summary, an at a glance grid (health, decisions, roadmap, market per product), decisions waiting with buttons to approve, health with incident impact, a roadmap board (Now, Next, Later per product, from GitHub issues), market and rules, and the full risks and parked lists.
+
+**Why:**
+- A report is only worth reading if it leads to a decision. Decisions come first, with a button for each one.
+- Every incident shows its impact: users affected, cost, reputation, duration and cause, plus the mitigation plan from my risk list. With no users yet the numbers are 0, but the fields are there from day one and fill in once I set users and revenue per hour in pm.yml.
+- Everything is in the email. No clicking away to see the full roadmap, risks or parked decisions.
+- AI writes only the summary and the "why it matters" lines, from facts the flow hands it. Every number is put in by code.
+
+**Design:** I rejected six versions before this one: too card heavy, too newspaper, too listy, too much like a newsletter, roadmap too weak. The roadmap ended up like a FigJam board: product lanes, gridlines, sticky notes.
+
+**Sending:** from a dedicated Gmail account shown as "Kestra Product Ops", through Kestra's mail task, not from either app's domain. Recipient and sender live in secrets, not in this public repo.
+
+**Kit:** the report reads only pm.yml, catalog.yml, GitHub and the events log. Another PM sets their products, colours, impact numbers and risks in pm.yml and gets the same report.
