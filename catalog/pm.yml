@@ -33,3 +33,68 @@ products:
       - id: tuneback
         name: TuneBack
         pages: [https://apps.apple.com/app/id6755552656]   # KaraFun and HITSTER block bots, App Store listings don't
+
+# ---------------- Weekly PM report ----------------
+report:
+  uptime_target: 99.5          # percent of checks passing per week
+  stale_days: 14               # a "now" issue untouched this long is roadmap drift
+  ai_prices_usd_per_million:   # estimate only; check your provider's price page
+    gemini-3.5-flash-lite: {in: 0.30, out: 2.50}
+    default: {in: 1.50, out: 7.50}
+  products:
+    - name: Mypetravel
+      health_app: mypetravel
+      repo: auroradsm-dev/mypettravel
+    - name: Geekasong
+      health_app: geekasong
+      repo: auroradsm-dev/geekasong
+    - name: Kestra Product Ops
+      repo: auroradsm-dev/kestra-product-ops
+
+risks:
+  - product: Geekasong
+    risk: Wikimedia removes rest_v1 and the faces game loses its photos.
+    mitigation: Issue open to move to the main Wikipedia API. Docs watcher on the deprecation page.
+    review_by: 2026-12-31
+  - product: Geekasong
+    risk: Deezer changes or closes its public API with no notice. Deezer also runs its own party quizzes.
+    mitigation: Hourly contract checks on previews and playlists. Deezer quizzes in Market Watch.
+    review_by: 2027-01-31
+  - product: Geekasong
+    risk: MusicBrainz busy means the years quiz can show remaster years as answers.
+    mitigation: Issue open to skip the song instead.
+    review_by: 2027-01-31
+  - product: Mypetravel
+    risk: South African export rules are not watched. The official site blocks my server.
+    mitigation: Disclaimer on the site. EU entry rules are watched.
+    review_by: 2027-02-28
+  - product: Kestra Product Ops
+    risk: AI proposes a wrong rule change.
+    mitigation: Quote checked in code, scope limited per source, I approve every change and merge every PR.
+    review_by: 2027-02-28
+
+parked:
+  - product: Mypetravel
+    item: Backups and restore drills
+    revisit_when: First real users, or before marketing.
+    review_by: 2027-03-01
+  - product: Mypetravel
+    item: Malta in Change Watch
+    revisit_when: An official Malta source is found, or the first Malta user.
+    review_by: 2027-03-01
+  - product: Kestra Product Ops
+    item: Release pipeline, incident triage and release notes
+    revisit_when: Deploys become frequent or painful.
+    review_by: 2027-02-01
+  - product: Kestra Product Ops
+    item: Voice of the Customer
+    revisit_when: Users start asking questions in Mypetravel.
+    review_by: 2027-03-01
+
+constraints:
+  - No users yet. Nothing is marketed.
+  - One person builds, runs and decides everything.
+  - Small budget. One server at about 20 euros a month, cheap AI models.
+
+expiries:
+  GitHub token for Change Watch PRs: 2027-03-02

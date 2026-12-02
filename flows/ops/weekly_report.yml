@@ -1,0 +1,274 @@
+id: weekly_report
+namespace: aurora.ops
+description: PM toolkit. Monday report for every product in pm.yml. Headline, what needs a decision, health, roadmap, risks, parked decisions, market and rules, AI cost.
+
+tasks:
+  - id: market_digest
+    type: io.kestra.plugin.core.kv.Get
+    key: market_watch_last_digest
+    errorOnMissing: false
+
+  - id: write
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests pyyaml kestra tzdata "psycopg[binary]"
+    env:
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
+      NTFY_TOPIC: "{{ secret('NTFY_TOPIC') }}"
+      EXECUTION_ID: "{{ execution.id }}"
+      RUN_URL: "https://ops.geekasong.com/ui/main/executions/aurora.ops/weekly_report/{{ execution.id }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+      events.py: "{{ read('lib/events.py') }}"
+    outputFiles:
+      - report.txt
+    script: |
+      import datetime as dt, os, time, requests, yaml, psycopg
+      from zoneinfo import ZoneInfo
+      from kestra import Kestra
+      from events import record
+
+      PARIS = ZoneInfo("Europe/Paris")
+      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+      rep = cfg.get("report", {})
+      target = float(rep.get("uptime_target", 99.5))
+      stale_days = int(rep.get("stale_days", 14))
+      now = dt.datetime.now(dt.timezone.utc)
+      since = now - dt.timedelta(days=7)
+      today = now.astimezone(PARIS).date()
+      GH = {"Accept": "application/vnd.github+json",
+            "User-Agent": "kestra-product-ops/1.0 (+https://github.com/auroradsm-dev/kestra-product-ops)"}
+
+      def gh(path, **params):
+          r = requests.get(f"https://api.github.com{path}", headers=GH, params=params, timeout=30)
+          r.raise_for_status()
+          return r.json()
+
+      def as_date(v):
+          return v if isinstance(v, dt.date) else dt.date.fromisoformat(str(v))
+
+      def when(ts):
+          return ts.astimezone(PARIS).strftime("%a %d %b %H:%M")
+
+      conn = psycopg.connect(host="kestra_postgres", dbname="monitor", user="monitor_app",
+                             password=os.environ["DB_PASSWORD"], connect_timeout=10)
+
+      def q(sql, *args):
+          with conn.cursor() as cur:
+              cur.execute(sql, args)
+              return cur.fetchall()
+
+      # ---------- data ----------
+      uptime = {app: (total, good) for app, total, good in q(
+          "SELECT app, count(*), count(*) FILTER (WHERE ok) FROM check_results "
+          "WHERE checked_at > now() - interval '7 days' AND check_id NOT LIKE 'ssl %%' GROUP BY app")}
+      incidents = q(
+          "SELECT app, check_id, count(*), min(checked_at), max(checked_at), "
+          "(array_agg(reason ORDER BY checked_at DESC))[1] FROM check_results "
+          "WHERE checked_at > now() - interval '7 days' AND NOT ok AND check_id NOT LIKE 'ssl %%' "
+          "GROUP BY app, check_id ORDER BY count(*) DESC")
+      slowest = {}
+      for app, check, avg_ms, max_ms in q(
+          "SELECT app, check_id, round(avg(ms)), max(ms) FROM check_results "
+          "WHERE checked_at > now() - interval '7 days' AND ms IS NOT NULL GROUP BY app, check_id ORDER BY avg(ms) DESC"):
+          slowest.setdefault(app, (check, avg_ms, max_ms))
+      ssl = q("SELECT DISTINCT ON (check_id) check_id, ok, reason FROM check_results "
+              "WHERE check_id LIKE 'ssl %%' ORDER BY check_id, checked_at DESC")
+      events = q("SELECT happened_at, app, source, kind, subject, detail, url, model, tokens_in, tokens_out "
+                 "FROM events WHERE happened_at > now() - interval '7 days' ORDER BY happened_at")
+      pending = q("SELECT e.subject, e.url, e.execution_id, e.happened_at FROM events e "
+                  "WHERE e.kind = 'awaiting_approval' AND NOT EXISTS (SELECT 1 FROM events d "
+                  "WHERE d.execution_id = e.execution_id AND d.kind IN ('approved', 'rejected')) ORDER BY e.happened_at")
+      conn.close()
+
+      roadmap, cw_prs, gh_errors = {}, [], []
+      for p in rep.get("products", []):
+          repo = p.get("repo")
+          if not repo:
+              continue
+          try:
+              open_issues = [i for i in gh(f"/repos/{repo}/issues", state="open", per_page=100) if "pull_request" not in i]
+              closed = [i for i in gh(f"/repos/{repo}/issues", state="closed", since=since.isoformat(), per_page=100)
+                        if "pull_request" not in i and i.get("closed_at") and i["closed_at"] >= since.isoformat()[:19]]
+              commits = gh(f"/repos/{repo}/commits", since=since.isoformat(), per_page=100)
+              for pr in gh(f"/repos/{repo}/pulls", state="open", per_page=100):
+                  if pr["head"]["ref"].startswith("change-watch/"):
+                      cw_prs.append((p["name"], pr["title"], pr["html_url"]))
+              roadmap[p["name"]] = (open_issues, closed, commits)
+          except Exception as e:
+              gh_errors.append(f"{repo}: {str(e)[:120]}")
+
+      def labelled(issues, name):
+          return [i for i in issues if name in [l["name"] for l in i.get("labels", [])]]
+
+      # ---------- sections ----------
+      S = {}
+
+      decide = []
+      for subject, url, exec_id, at in pending:
+          decide.append(f"- Approve or reject the rule change for {subject} (waiting since {when(at)})")
+      for name, title, url in cw_prs:
+          decide.append(f"- Review and merge or close: {title} ({url})")
+      unreachable = sorted({f"{s} ({src.replace('_', ' ')})" for _, _, src, kind, s, *_ in events if kind == "page_unreachable"})
+      if unreachable:
+          decide.append(f"- Sources unreachable this week, swap or fix: {', '.join(unreachable)}")
+      for r in cfg.get("risks", []):
+          if as_date(r["review_by"]) <= today:
+              decide.append(f"- Risk review due: {r['product']}, {r['risk']}")
+      for pk in cfg.get("parked", []):
+          if as_date(pk["review_by"]) <= today:
+              decide.append(f"- Parked decision due for review: {pk['product']}, {pk['item']} (revisit when: {pk['revisit_when']})")
+      S["Needs your decision"] = decide or ["- Nothing waiting on you."]
+
+      health = []
+      for p in rep.get("products", []):
+          app = p.get("health_app")
+          if not app:
+              continue
+          total, good = uptime.get(app, (0, 0))
+          if not total:
+              health.append(f"- {p['name']}: no checks ran this week.")
+              continue
+          pct = 100 * good / total
+          flag = "on target" if pct >= target else f"BELOW the {target}% target"
+          health.append(f"- {p['name']}: {pct:.1f}% of {total} checks passed, {flag}.")
+          if app in slowest:
+              c, avg_ms, max_ms = slowest[app]
+              health.append(f"  Slowest: {c}, {avg_ms:.0f} ms on average, {max_ms} ms at worst.")
+          for a, c, n, first, last, reason in incidents:
+              if a == app:
+                  health.append(f"  Incident: {c} failed in {n} run(s), {when(first)} to {when(last)}. Last reason: {reason}")
+      S["Health"] = health or ["- No apps with health checks."]
+
+      road = []
+      for name, (open_issues, closed, commits) in roadmap.items():
+          now_i, next_i, later_i = labelled(open_issues, "now"), labelled(open_issues, "next"), labelled(open_issues, "later")
+          road.append(f"- {name}: {len(now_i)} now, {len(next_i)} next, {len(later_i)} later. "
+                      f"{len(commits)} commit(s) and {len(closed)} issue(s) closed this week.")
+          for i in now_i:
+              age = (now - dt.datetime.fromisoformat(i["updated_at"].replace("Z", "+00:00"))).days
+              drift = f" DRIFT: untouched for {age} days." if age >= stale_days else ""
+              road.append(f"  Now: {i['title']}{drift}")
+          for i in closed:
+              road.append(f"  Shipped: {i['title']}")
+          if now_i and not commits:
+              road.append("  DRIFT: there are Now items but no commits this week.")
+      road += [f"- GitHub not reachable for {e}" for e in gh_errors]
+      S["Roadmap: planned vs shipped"] = road or ["- No repos configured."]
+
+      risk = []
+      for name, d in (cfg.get("expiries") or {}).items():
+          days = (as_date(d) - today).days
+          if days <= 30:
+              risk.append(f"- AUTO: {name} expires in {days} day(s) ({d}).")
+      for check, ok, reason in ssl:
+          if not ok:
+              risk.append(f"- AUTO: {check}: {reason}")
+      for a, c, n, first, last, reason in incidents:
+          if n >= 3:
+              risk.append(f"- AUTO: {a} {c} keeps failing ({n} runs this week).")
+      for r in cfg.get("risks", []):
+          due = " REVIEW DUE." if as_date(r["review_by"]) <= today else ""
+          risk.append(f"- {r['product']}: {r['risk']} Mitigation: {r['mitigation']}{due}")
+      S["Risks"] = risk or ["- None listed."]
+
+      park = [f"- Constraint: {c}" for c in cfg.get("constraints", [])]
+      for pk in cfg.get("parked", []):
+          due = " DUE FOR REVIEW." if as_date(pk["review_by"]) <= today else f" Review by {pk['review_by']}."
+          park.append(f"- Parked: {pk['product']}, {pk['item']}. Revisit when: {pk['revisit_when']}{due}")
+      S["Constraints and parked decisions"] = park or ["- None listed."]
+
+      market = []
+      for at, app, src, kind, subject, detail, url, *_ in events:
+          if kind == "competitor_move":
+              market.append(f"- {app}: {subject} {detail}")
+      changed = sorted({s for _, _, src, kind, s, *_ in events if src == "change_watch" and kind == "page_changed"})
+      if changed:
+          market.append(f"- Rule and API pages that changed: {', '.join(changed)}")
+      kinds = [kind for _, _, src, kind, *_ in events if src == "approval"]
+      if kinds:
+          market.append(f"- Rule changes: {kinds.count('awaiting_approval')} proposed, {kinds.count('approved')} approved, "
+                        f"{kinds.count('rejected')} rejected, {kinds.count('pr_opened')} PR(s) opened.")
+      S["Market and rules"] = market or ["- No competitor moves or rule changes this week."]
+
+      prices = rep.get("ai_prices_usd_per_million", {})
+      cost, by_source, calls = 0.0, {}, 0
+      for at, app, src, kind, subject, detail, url, model, tin, tout in events:
+          if kind != "ai_call":
+              continue
+          pr = prices.get(model) or prices.get("default") or {"in": 0, "out": 0}
+          c = (tin or 0) / 1e6 * pr["in"] + (tout or 0) / 1e6 * pr["out"]
+          cost += c
+          calls += 1
+          by_source[src] = by_source.get(src, 0) + c
+      split = ", ".join(f"{k.replace('_', ' ')} ${v:.4f}" for k, v in sorted(by_source.items())) or "none"
+      S["AI cost (estimate, paid tier prices)"] = [f"- {calls} AI call(s), about ${cost:.4f} this week. By flow: {split}."]
+
+      body = []
+      for title, lines in S.items():
+          body.append(f"{title.upper()}\n" + "\n".join(lines))
+      body_text = "\n\n".join(body)
+
+      # ---------- AI headline ----------
+      headline = "Headline unavailable this week."
+      try:
+          prompt = ("Write the headline of a product manager's weekly report. Exactly 3 short lines, plain words, "
+                    "no adjectives, no emoji. Use only facts in the report below. Lead with anything that needs a decision.\n\n"
+                    + body_text)
+          resp, model = None, None
+          for model in cfg.get("ai", {}).get("models", []):
+              resp = requests.post(
+                  f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                  headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
+                  json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0}},
+                  timeout=120)
+              if resp.ok:
+                  break
+              print(f"{model} failed ({resp.status_code}), trying the next model")
+              time.sleep(5)
+          resp.raise_for_status()
+          data = resp.json()
+          headline = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+          usage = data.get("usageMetadata", {})
+          record([{"source": "weekly_report", "kind": "ai_call", "subject": "headline", "model": model,
+                   "tokens_in": usage.get("promptTokenCount"), "tokens_out": usage.get("candidatesTokenCount")}])
+      except Exception as e:
+          print(f"Headline failed: {e}")
+
+      week = f"{(today - dt.timedelta(days=7)).strftime('%d %b')} to {today.strftime('%d %b %Y')}"
+      report = f"WEEKLY PM REPORT, {week}\n\n{headline}\n\n{body_text}\n"
+      open("report.txt", "w", encoding="utf-8").write(report)
+      print(report)
+
+      # ---------- send: ntfy caps a message at about 4,000 characters ----------
+      parts, current = [], f"{headline}\n\nFull run: {os.environ['RUN_URL']}"
+      for block in body:
+          if len(current) + len(block) + 2 > 3500:
+              parts.append(current)
+              current = block
+          else:
+              current += "\n\n" + block
+      parts.append(current)
+      for n, text in enumerate(parts, 1):
+          requests.post(f"https://ntfy.sh/{os.environ['NTFY_TOPIC']}", data=text.encode("utf-8"), timeout=30,
+                        headers={"Title": f"Weekly PM report ({n}/{len(parts)})", "Tags": "clipboard",
+                                 "Click": os.environ["RUN_URL"]}).raise_for_status()
+      Kestra.outputs({"headline": headline, "messages": len(parts)})
+
+  - id: remember_report
+    type: io.kestra.plugin.core.kv.Set
+    key: weekly_report_last
+    kvType: STRING
+    value: "{{ read(outputs.write.outputFiles['report.txt']) }}"
+    overwrite: true
+
+triggers:
+  - id: every_monday
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "7 8 * * 1"
+    timezone: Europe/Paris
