@@ -21,7 +21,7 @@ I make the decisions. AI helps me build and learn. Every decision, with the opti
 
 * **Market Watch, weekly.** Competitor pages and App Store listings, compared with last week. Each real change is labelled (pricing, feature, positioning, hiring), with one line on what it means for my product and a quote to prove it.
 * **PRD Evidence Pack, on demand.** I give it a feature and a one line problem. It gathers the evidence it already has, drafts the problem, two or three options, success measures and open questions, and emails me the draft. Every line cites a source. I pick the option and write why, and the PRD opens as a pull request in the product's repo, with a readable copy published as a Google Doc. The Monday report lists every PRD and its status. See the first ones for [one app](https://github.com/auroradsm-dev/mypettravel/tree/main/docs/prd) and [the other](https://github.com/auroradsm-dev/geekasong/tree/main/docs/prd).
-* **Weekly Product report, every Monday.** One email: what needs my decision (with approve buttons), health with incident impact, a Now, Next, Later roadmap board from GitHub issues, competitor moves, risks and parked decisions, and what the AI cost me.
+* **Weekly Product report, every Monday.** One email: what needs my decision (with approve buttons), health with incident impact, a Now, Next, Later roadmap board from GitHub issues, competitor moves, every PRD and its status, risks and parked decisions, and what the AI cost me. Each one is also saved as a PDF in Google Drive.
 
 **Plumbing**
 
@@ -130,7 +130,7 @@ DECISIONS.md          every decision, in my own words
 * **023:** Change Watch principles: official sources only, no quote no change, I approve every change
 * **027, 030 and 031:** the AI must quote, a human approves, and the approval caught a real mistake on day one
 * **036:** upgraded to Kestra 2.1, approvals moved to the native Approval task
-* **037:** decided PRDs also published as Google Docs, with an index in the Monday report
+* **037:** a Google Drive archive: PRDs as Google Docs, weekly reports as PDFs
 * **032:** watching the APIs I depend on, in two layers
 * **033:** the product workflows are a kit
 * **034:** the Weekly Product report, and the six designs I threw away

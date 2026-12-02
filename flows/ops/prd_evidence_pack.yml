@@ -430,10 +430,12 @@ tasks:
           pm.yml: "{{ read('pm.yml') }}"
           prd.md: "{{ read(outputs.open_pr.outputFiles['prd.md']) }}"
           events.py: "{{ read('lib/events.py') }}"
+          gdrive.py: "{{ read('lib/gdrive.py') }}"
         script: |
-          import json, os, html, markdown, requests, yaml
+          import html, os, markdown, requests, yaml
           from kestra import Kestra
           from events import record
+          import gdrive
 
           cfg = (yaml.safe_load(open("pm.yml", encoding="utf-8")) or {}).get("prd", {}) or {}
           if cfg.get("publish", "none") != "google_drive":
@@ -441,49 +443,17 @@ tasks:
               Kestra.outputs({"doc_url": ""})
               raise SystemExit(0)
 
-          tok = requests.post("https://oauth2.googleapis.com/token", timeout=30, data={
-              "client_id": os.environ["G_CLIENT_ID"], "client_secret": os.environ["G_CLIENT_SECRET"],
-              "refresh_token": os.environ["G_REFRESH_TOKEN"], "grant_type": "refresh_token"})
-          if not tok.ok:
-              raise SystemExit(f"Google login failed: {tok.status_code} {tok.text[:200]}. "
-                               "If it says invalid_grant, the refresh token expired: run the token script again.")
-          G = {"Authorization": f"Bearer {tok.json()['access_token']}"}
-          FOLDER = "application/vnd.google-apps.folder"
-
-          def folder(name, parent):
-              q = (f"name = '{name.replace(chr(39), chr(92) + chr(39))}' and mimeType = '{FOLDER}' "
-                   f"and '{parent}' in parents and trashed = false")
-              r = requests.get("https://www.googleapis.com/drive/v3/files", headers=G, timeout=30,
-                               params={"q": q, "fields": "files(id)", "spaces": "drive"})
-              r.raise_for_status()
-              if r.json()["files"]:
-                  return r.json()["files"][0]["id"]
-              r = requests.post("https://www.googleapis.com/drive/v3/files", headers=G, timeout=30,
-                                params={"fields": "id"}, json={"name": name, "mimeType": FOLDER, "parents": [parent]})
-              r.raise_for_status()
-              return r.json()["id"]
-
-          top = folder(cfg.get("drive_folder") or "PRDs", "root")
-          sub = folder(os.environ["PRODUCT_NAME"], top)
-
+          auth = gdrive.login()
+          where = gdrive.folder(auth, cfg.get("drive_folder") or "PRDs", os.environ["PRODUCT_NAME"])
           pr_url, repo, path = os.environ["PR_URL"], os.environ["REPO"], os.environ["FILE_PATH"]
           banner = (f"<p><i>Readable copy. The master is in GitHub: <a href=\"{html.escape(pr_url)}\">pull request</a>, "
                     f"file {html.escape(repo)}/{html.escape(path)}. Change it there, not here.</i></p><hr>")
           body = markdown.markdown(open("prd.md", encoding="utf-8").read(), extensions=["tables", "sane_lists"])
           page = f"<html><head><meta charset=\"utf-8\"></head><body>{banner}{body}</body></html>"
-
-          meta = {"name": f"{os.environ['DATE']} {os.environ['FEATURE'].strip()}",
-                  "mimeType": "application/vnd.google-apps.document", "parents": [sub],
-                  "description": f"PRD for {os.environ['PRODUCT_NAME']}. Master: {pr_url}"}
-          boundary = "kestra-prd-boundary"
-          payload = (f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{json.dumps(meta)}\r\n"
-                     f"--{boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n{page}\r\n--{boundary}--").encode("utf-8")
-          r = requests.post("https://www.googleapis.com/upload/drive/v3/files", timeout=60,
-                            params={"uploadType": "multipart", "fields": "id,webViewLink"}, data=payload,
-                            headers={**G, "Content-Type": f"multipart/related; boundary={boundary}"})
-          if not r.ok:
-              raise SystemExit(f"Drive upload failed: {r.status_code} {r.text[:300]}")
-          doc_url = r.json()["webViewLink"]
+          doc = gdrive.upload(auth, f"{os.environ['DATE']} {os.environ['FEATURE'].strip()}", where, page.encode("utf-8"),
+                              "text/html; charset=UTF-8", as_type=gdrive.GOOGLE_DOC,
+                              description=f"PRD for {os.environ['PRODUCT_NAME']}. Master: {pr_url}")
+          doc_url = doc["webViewLink"]
           print(doc_url)
 
           gh = requests.post(f"https://api.github.com/repos/{repo}/issues/{os.environ['PR_NUMBER']}/comments", timeout=30,

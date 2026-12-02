@@ -38,6 +38,8 @@ products:
 report:
   uptime_target: 99.5          # percent of checks passing per week
   stale_days: 14               # a "now" issue untouched this long is roadmap drift
+  archive: google_drive        # also save each report as a PDF in Drive (needs the GDRIVE secrets); none to skip
+  drive_folder: Weekly reports # one subfolder per year
   ai_prices_usd_per_million:   # estimate only; check your provider's price page
     gemini-3.5-flash-lite: {in: 0.30, out: 2.50}
     default: {in: 1.50, out: 7.50}

@@ -505,6 +505,53 @@ tasks:
     subject: "{{ outputs.write.vars.subject }}"
     htmlTextContent: "{{ read(outputs.write.outputFiles['report.html']) }}"
 
+  - id: archive
+    type: io.kestra.plugin.scripts.python.Script
+    description: Saves the report as a PDF in Google Drive (pm.yml report.archive), one folder per year.
+    allowFailure: true
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - apt-get update -qq && apt-get install -y -qq --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 fonts-liberation fonts-dejavu-core > /dev/null
+      - pip install -q requests pyyaml weasyprint kestra "psycopg[binary]"
+    env:
+      SUBJECT: "{{ outputs.write.vars.subject }}"
+      G_CLIENT_ID: "{{ secret('GDRIVE_CLIENT_ID') }}"
+      G_CLIENT_SECRET: "{{ secret('GDRIVE_CLIENT_SECRET') }}"
+      G_REFRESH_TOKEN: "{{ secret('GDRIVE_REFRESH_TOKEN') }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+      report.html: "{{ read(outputs.write.outputFiles['report.html']) }}"
+      events.py: "{{ read('lib/events.py') }}"
+      gdrive.py: "{{ read('lib/gdrive.py') }}"
+    script: |
+      import datetime as dt, os, yaml
+      from weasyprint import CSS, HTML
+      from kestra import Kestra
+      from events import record
+      import gdrive
+
+      rep = (yaml.safe_load(open("pm.yml", encoding="utf-8")) or {}).get("report", {}) or {}
+      if rep.get("archive", "none") != "google_drive":
+          print("report.archive is not google_drive, nothing to save")
+          Kestra.outputs({"pdf_url": ""})
+          raise SystemExit(0)
+
+      # The email as it looked, frozen. Small blocks like sticky notes and list rows don't split across pages.
+      pdf = HTML(filename="report.html").write_pdf(stylesheets=[CSS(string=
+          "@page { size: A4; margin: 8mm } table table table tr { break-inside: avoid }")])
+      auth = gdrive.login()
+      where = gdrive.folder(auth, rep.get("drive_folder") or "Weekly reports", str(dt.date.today().year))
+      f = gdrive.upload(auth, os.environ["SUBJECT"] + ".pdf", where, pdf, "application/pdf",
+                        description="Weekly Product report, as emailed.", replace=True)
+      print(f["webViewLink"])
+      record([{"app": None, "source": "report", "kind": "report_archived", "subject": os.environ["SUBJECT"], "url": f["webViewLink"]}])
+      Kestra.outputs({"pdf_url": f["webViewLink"]})
+
   - id: remember_report
     type: io.kestra.plugin.core.kv.Set
     key: weekly_report_last
@@ -519,7 +566,7 @@ tasks:
     headers:
       Title: Weekly Product report
       Tags: clipboard
-      Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/weekly_report/{{ execution.id }}"
+      Click: "{{ (outputs.archive.vars.pdf_url ?? '') != '' ? outputs.archive.vars.pdf_url : 'https://ops.geekasong.com/ui/main/executions/aurora.ops/weekly_report/' ~ execution.id }}"
     body: "{{ outputs.write.vars.ping }}"
 
 triggers:

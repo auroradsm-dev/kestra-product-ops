@@ -21,6 +21,8 @@ products:
 report:
   uptime_target: 99.5
   stale_days: 14
+  archive: none                # google_drive to also save each report as a PDF (needs the GDRIVE secrets)
+  drive_folder: Weekly reports
   ai_prices_usd_per_million:
     default: {in: 1.50, out: 7.50}
   products:
