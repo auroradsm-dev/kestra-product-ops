@@ -50,3 +50,8 @@ constraints:
 
 expiries:
   Some API token: 2027-03-01
+
+prd:
+  decisions_url: https://raw.githubusercontent.com/you/your-repo/main/DECISIONS.md   # optional, past decisions as evidence
+  publish: none            # google_drive to also publish decided PRDs as Google Docs (needs the GDRIVE secrets)
+  drive_folder: PRDs       # top folder in that Drive, one subfolder per product

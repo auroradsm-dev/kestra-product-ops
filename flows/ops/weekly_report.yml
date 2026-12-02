@@ -96,6 +96,13 @@ tasks:
       pending = q("SELECT e.app, e.subject, e.url, e.execution_id, e.happened_at FROM events e "
                   "WHERE e.kind = 'awaiting_approval' AND NOT EXISTS (SELECT 1 FROM events d "
                   "WHERE d.execution_id = e.execution_id AND d.kind IN ('approved', 'rejected')) ORDER BY e.happened_at")
+      prd_rows = {}
+      for kind, app, subject, at, url, detail in q(
+              "SELECT DISTINCT ON (kind, app, subject) kind, app, subject, happened_at, url, detail FROM events "
+              "WHERE source = 'prd' AND kind IN ('pr_opened', 'prd_published', 'prd_decided') "
+              "AND coalesce(subject, '') NOT LIKE 'test\\_%%' ORDER BY kind, app, subject, happened_at DESC"):
+          r = prd_rows.setdefault((app, subject), {"app": app, "feature": subject})
+          r.update({"pr_opened": {"pr": url, "at": at}, "prd_published": {"doc": url}, "prd_decided": {"option": detail}}[kind])
       conn.close()
 
       third_party = {(a["id"], c["id"]) for a in catalog.get("apps", []) for c in a.get("checks", []) if c.get("third_party")}
@@ -413,6 +420,37 @@ tasks:
                       f'<td align="right" valign="top" style="padding:9px 0 9px 12px;{border}font-size:13px;white-space:nowrap;'
                       f'color:{"#a8650a;font-weight:700" if due else MUTED};">{"Due " if due else ""}{nice_date(it["review_by"])}</td></tr>')
           return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:4px;">{out}</table>'
+      # ---------------- PRD index ----------------
+      prds = sorted((r for r in prd_rows.values() if r.get("pr")), key=lambda r: r["at"], reverse=True)
+      for r in prds:
+          m = re.match(r"https://github.com/([^/]+/[^/]+)/pull/(\d+)", r["pr"] or "")
+          r["status"] = "Open for review"
+          if m:
+              try:
+                  pr = gh(f"/repos/{m.group(1)}/pulls/{m.group(2)}")
+                  r["status"] = "Merged" if pr.get("merged_at") else ("Closed, not merged" if pr["state"] == "closed" else "Open for review")
+              except Exception as ex:
+                  r["status"] = "Status unknown"
+                  gh_errors.append(f"PRD {r['feature']}: {str(ex)[:80]}")
+      pi = h2("PRDs")
+      if prds:
+          merged = sum(1 for r in prds if r["status"] == "Merged")
+          pi += f'<p style="margin:6px 0 0 0;font-size:15px;color:{BODY};">{len(prds)} decided, {merged} merged. GitHub holds the master copy of each one.</p>'
+          out = ""
+          for idx, r in enumerate(prds):
+              p = by_id.get(r["app"]) or {"name": r["app"] or "Unknown product"}
+              border = "border-bottom:1px solid #eceff3;" if idx < len(prds) - 1 else ""
+              colour = {"Merged": "#15803d", "Open for review": "#a8650a"}.get(r["status"], MUTED)
+              links = " &nbsp; ".join(x for x in (link("Pull request", r.get("pr")), link("Google Doc", r.get("doc"))) if x)
+              out += (f'<tr><td style="padding:9px 0;{border}"><div style="font-size:15px;color:{INK};line-height:1.45;">{e(r["feature"])}</div>'
+                      f'<div style="font-size:13px;color:{MUTED};line-height:1.45;">{e(p["name"])}. {e(r.get("option") or "")}. Decided {nice_date(r["at"].astimezone(PARIS).date())}.</div>'
+                      f'<div style="font-size:13px;line-height:1.6;">{links}</div></td>'
+                      f'<td align="right" valign="top" style="padding:9px 0 9px 12px;{border}font-size:13px;font-weight:700;white-space:nowrap;color:{colour};">{e(r["status"])}</td></tr>')
+          pi += f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:4px;">{out}</table>'
+      else:
+          pi += f'<p style="margin:6px 0 0 0;font-size:15px;color:{BODY};">No PRDs decided yet. Run prd_evidence_pack for a feature to start one.</p>'
+      parts.append(section(pi))
+
       due_r = sum(1 for r in risks if as_date(r["review_by"]) <= today)
       rk = h2("Risks and parked decisions")
       if risks:

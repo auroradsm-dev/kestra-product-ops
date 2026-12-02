@@ -352,3 +352,18 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Not used:** the Approvals page, reviewer assignment and chained sign offs are Enterprise only. I'm the only reviewer, so I don't need them. The Kestra MCP Server is also skipped: GitHub is the source of truth for my flows, and an agent editing them on the server would bypass it.
 
 **Avoided:** a known 2.1 bug (issue 22885) blocks the review dialog when a text input has a default and a comment is always required. The PRD option is a dropdown with no default.
+
+## 037: PRDs also published as Google Docs, with an index in the Monday report
+
+**Decision:** when I approve a PRD, it still opens as a pull request in the product's repo, and a readable copy is published as a Google Doc in the project's own Drive, in PRDs, one folder per product. The Monday report lists every PRD with its status and both links.
+
+**Why:**
+- GitHub is the right master: versioned, reviewed, next to the code. It's the wrong place to read. Nobody browses a docs/prd folder, and with two products the PRDs were split across two repos with no single list.
+- Other PMs keep PRDs in Drive, Notion or Confluence. Where to publish is a setting in pm.yml, so the kit fits their tools.
+- One master only. The doc says so at the top and links back to the PR, and the PR links to the doc.
+
+**How:**
+- The project's own Google account, not mine. Kestra logs in with OAuth and the narrowest Drive permission (drive.file): it can only see files it created.
+- Kestra's Drive task only supports service accounts, and those can't own files in a free Drive. So the upload is a short Python step.
+- Google now needs a homepage and a privacy policy before an app can leave test mode, even for one user. Both live on GitHub Pages from this repo.
+- If publishing fails, the PR still opens. The doc is a copy, it must never block the decision.

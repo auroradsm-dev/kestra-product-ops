@@ -118,3 +118,7 @@ expiries:
 prd:
   decisions_url: https://raw.githubusercontent.com/auroradsm-dev/kestra-product-ops/main/DECISIONS.md
   decisions_page: https://github.com/auroradsm-dev/kestra-product-ops/blob/main/DECISIONS.md
+  # Where a decided PRD is also published for reading. GitHub keeps the master copy.
+  # google_drive needs the GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET and GDRIVE_REFRESH_TOKEN secrets. none skips it.
+  publish: google_drive
+  drive_folder: PRDs
