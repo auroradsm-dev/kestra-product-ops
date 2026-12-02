@@ -282,3 +282,24 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Found on day one:**
 - Wikimedia says rest_v1 will eventually be removed. Moving the faces game off it is now on the Geekasong roadmap.
 - MusicBrainz returned "server busy" on the first run, from both my server and my Mac. A real outage, caught in the first hour. If it keeps flapping, the check gets retries before it alerts.
+
+## 033: The PM workflows are a kit. Any PM fills in one file.
+
+**Decision:** everything specific to me (products, pitches, competitors, pages, AI models) lives in catalog/pm.yml. The flows only read that file. pm.example.yml shows another PM how to fill it in with a made up product. To use it: fork, copy the example to pm.yml, add three secrets.
+
+**Why:**
+- The PM side is here to show how I work, and to reuse it in my next job. A kit makes both true. A setup full of my product names does neither.
+- Built and tested on my real apps, so the examples are real: real competitors, real changes.
+- Kept light on purpose. One config file and an example, no options for users I don't have.
+
+**First workflow, Market Watch (weekly):**
+- Fetches each competitor page and compares it with last week's copy.
+- AI labels each real change (pricing, feature, positioning, hiring, other) and writes one line on what it means for my product, using its pitch.
+- Same rule as Change Watch: every item quotes the page, and code checks the quote is really there.
+- One digest, not one ping per page. Last week's copies are only replaced after the digest works, so a crash means the same changes come back next week.
+
+**Tested:** faked a Petport price change. The digest showed it as pricing, with the quote and why it matters for Mypetravel.
+
+**Found on day one:** Petport, the closest competitor, covers only dogs flying US to UK on British Airways, $9.99 a month. Nobody covers South Africa to the EU.
+
+**Bug caught:** the App Store page doesn't declare its character set, so quotes came out garbled. Pages without one are now read as UTF-8.
