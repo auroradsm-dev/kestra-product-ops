@@ -1,0 +1,35 @@
+# PM toolkit config. Everything specific to one PM lives here; the flows only read this file.
+# Using the toolkit for your own product? Copy pm.example.yml to pm.yml and edit it.
+owner: Aurora
+
+ai:
+  models: [gemini-3.5-flash-lite, gemini-3.8-flash, gemini-3.6-flash, gemini-flash-latest]
+
+products:
+  - id: mypetravel
+    name: Mypetravel
+    pitch: Pet travel planner web app that turns official entry rules into a personal dated checklist, starting with dogs moving from South Africa to the EU.
+    competitors:
+      - id: paws_abroad
+        name: Paws Abroad
+        pages: [https://pawsabroad.co]
+      - id: petport
+        name: Petport
+        pages: [https://apps.apple.com/app/id6763766224]
+      - id: pettravel_com
+        name: PetTravel.com
+        pages: [https://www.pettravel.com]
+
+  - id: geekasong
+    name: Geekasong
+    pitch: Free browser music party game with blind tests, a years quiz and a faces quiz, played with friends in real time, built on Deezer previews.
+    competitors:
+      - id: deezer_quizzes
+        name: Deezer Music Quizzes
+        pages: [https://support.deezer.com/hc/en-gb/articles/7441491009309-Music-Quizzes]
+      - id: songtrivia2
+        name: SongTrivia2
+        pages: [https://songtrivia2.io]
+      - id: karafun
+        name: KaraFun
+        pages: [https://www.karafun.com]

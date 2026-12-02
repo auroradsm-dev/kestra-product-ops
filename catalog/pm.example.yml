@@ -1,0 +1,19 @@
+# Example PM toolkit config for a made up product. Copy to pm.yml and replace everything.
+owner: Your Name
+
+ai:
+  models: [gemini-3.5-flash-lite, gemini-3.8-flash]   # tried in order, the next one if busy
+
+products:
+  - id: acme_notes
+    name: Acme Notes
+    pitch: One sentence on what your product is and who it is for. The AI uses it to judge why a competitor move matters to you.
+    competitors:
+      - id: rival_one
+        name: Rival One
+        pages:
+          - https://www.rival-one.example/pricing
+          - https://www.rival-one.example/changelog
+      - id: rival_two
+        name: Rival Two
+        pages: [https://apps.apple.com/app/id0000000000]

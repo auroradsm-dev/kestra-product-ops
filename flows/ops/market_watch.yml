@@ -1,0 +1,226 @@
+id: market_watch
+namespace: aurora.ops
+description: PM toolkit. Weekly competitor watch for every product in pm.yml, turned into one short labelled digest.
+
+tasks:
+  - id: previous
+    type: io.kestra.plugin.core.kv.Get
+    key: market_watch_snapshots
+    errorOnMissing: false
+
+  - id: collect
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests beautifulsoup4 pyyaml kestra
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+      previous.json: "{{ outputs.previous.value ?? '' }}"
+    outputFiles:
+      - snapshots.json
+      - changes.json
+    script: |
+      import difflib, json, re, time, requests, yaml
+      from bs4 import BeautifulSoup
+      from kestra import Kestra
+
+      UA = "Mozilla/5.0 (compatible; kestra-product-ops/1.0; +https://github.com/auroradsm-dev/kestra-product-ops)"
+      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+      try:
+          previous = json.loads(open("previous.json", encoding="utf-8").read() or "{}")
+          if not isinstance(previous, dict):
+              previous = {}
+      except ValueError:
+          print("Saved copies unreadable, starting a new baseline")
+          previous = {}
+
+      def fetch(url):
+          error = None
+          for attempt in range(3):
+              try:
+                  r = requests.get(url, timeout=30, headers={"User-Agent": UA, "Accept-Language": "en"})
+                  r.raise_for_status()
+                  soup = BeautifulSoup(r.text, "html.parser")
+                  for tag in soup(["script", "style", "noscript", "svg"]):
+                      tag.decompose()
+                  return " ".join(soup.get_text(" ").split()), None
+              except Exception as e:
+                  error = str(e)[:200]
+                  if attempt < 2:
+                      time.sleep(10)
+          return None, error
+
+      def sentences(t):
+          return [s.strip() for s in re.split(r"(?<=[.!?])\s+", t) if s.strip()]
+
+      snapshots, changes, unreachable, new_pages = {}, [], [], []
+      for product in cfg.get("products", []):
+          for comp in product.get("competitors", []):
+              for i, url in enumerate(comp.get("pages", [])):
+                  key = f"{product['id']}/{comp['id']}/{i}"
+                  text, error = fetch(url)
+                  if text is None:
+                      print(f"UNREACHABLE {key}: {error}")
+                      unreachable.append({"product": product["name"], "competitor": comp["name"], "url": url, "error": error})
+                      if key in previous:
+                          snapshots[key] = previous[key]
+                      continue
+                  snapshots[key] = text
+                  old = previous.get(key)
+                  if old is None:
+                      print(f"NEW {key}: {len(text)} characters")
+                      new_pages.append(key)
+                      continue
+                  if old == text:
+                      print(f"UNCHANGED {key}")
+                      continue
+                  removed, added = [], []
+                  for line in difflib.unified_diff(sentences(old), sentences(text), lineterm="", n=0):
+                      if line.startswith(("---", "+++", "@@")):
+                          continue
+                      if line.startswith("-"):
+                          removed.append(line[1:][:400])
+                      elif line.startswith("+"):
+                          added.append(line[1:][:400])
+                  print(f"CHANGED {key}: {len(removed)} removed, {len(added)} added")
+                  if removed or added:
+                      changes.append({"product": product["id"], "competitor": comp["name"], "url": url,
+                                      "removed": removed[:30], "added": added[:30]})
+
+      json.dump(snapshots, open("snapshots.json", "w", encoding="utf-8"), ensure_ascii=False)
+      json.dump({"changes": changes, "unreachable": unreachable, "new_pages": new_pages},
+                open("changes.json", "w", encoding="utf-8"), ensure_ascii=False)
+      Kestra.outputs({"changed": len(changes), "unreachable": len(unreachable), "new": len(new_pages)})
+
+  - id: analyse
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests pyyaml kestra
+    env:
+      GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
+      WEEK: "{{ now() | date('d MMMM yyyy') }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+      changes.json: "{{ read(outputs.collect.outputFiles['changes.json']) }}"
+    outputFiles:
+      - digest.txt
+    script: |
+      import json, os, time, requests, yaml
+      from kestra import Kestra
+
+      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+      data = json.load(open("changes.json", encoding="utf-8"))
+      products = {p["id"]: p for p in cfg.get("products", [])}
+      items, ai_error, dropped = [], None, 0
+
+      if data["changes"]:
+          try:
+              pitches = "\n".join(f"- {p['id']} ({p['name']}): {p.get('pitch', '')}" for p in products.values())
+              prompt = (
+                  "You help a product manager track competitors. Below are OUR products, then the sentences that changed "
+                  "on competitor pages since last week.\n\n"
+                  "For each real change write one item with: product (our product id), competitor, "
+                  "label (exactly one of: pricing, feature, positioning, hiring, other), "
+                  "summary (one plain sentence on what changed), "
+                  "so_what (one plain sentence on why it matters for OUR product, using its pitch), "
+                  "quote (copied word for word from that competitor's added or removed sentences).\n"
+                  "Ignore noise: dates, counters, ratings, review text, cookie banners, navigation, rotating testimonials. "
+                  "If nothing real changed, return an empty list.\n"
+                  'Reply only with JSON: {"items": [{"product": "...", "competitor": "...", "label": "...", '
+                  '"summary": "...", "so_what": "...", "quote": "..."}]}\n\n'
+                  f"OUR PRODUCTS:\n{pitches}\n\nCHANGES:\n{json.dumps(data['changes'], ensure_ascii=False)}"
+              )
+              resp = None
+              for model in cfg.get("ai", {}).get("models", []):
+                  for attempt in range(2):
+                      resp = requests.post(
+                          f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                          headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
+                          json={"contents": [{"parts": [{"text": prompt}]}],
+                                "generationConfig": {"responseMimeType": "application/json", "temperature": 0}},
+                          timeout=120,
+                      )
+                      if resp.status_code in (429, 500, 502, 503, 504) and attempt < 1:
+                          print(f"{model} busy ({resp.status_code}), retrying in 20s")
+                          time.sleep(20)
+                          continue
+                      break
+                  if resp.ok:
+                      print(f"Answered by {model}")
+                      break
+                  print(f"{model} failed ({resp.status_code}), trying the next model")
+              resp.raise_for_status()
+              answer = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
+
+              # No quote, no claim: the quote must really be in that competitor's changed sentences.
+              evidence = {}
+              for c in data["changes"]:
+                  evidence.setdefault((c["product"], c["competitor"]), []).extend(c["removed"] + c["added"])
+              for it in answer.get("items", []):
+                  q = (it.get("quote") or "").strip()
+                  ev = " ".join(evidence.get((it.get("product"), it.get("competitor")), []))
+                  if q and q in ev and it.get("label") in ("pricing", "feature", "positioning", "hiring", "other"):
+                      items.append(it)
+                  else:
+                      dropped += 1
+          except Exception as e:
+              ai_error = str(e)[:200]
+
+      lines = [f"Market Watch, week of {os.environ['WEEK']}"]
+      for pid, p in products.items():
+          mine = [it for it in items if it.get("product") == pid]
+          lines.append(f"\n{p['name']}")
+          if not mine:
+              lines.append("  Nothing that matters this week.")
+          for it in mine:
+              lines.append(f"  [{it['label']}] {it['competitor']}: {it['summary']}")
+              lines.append(f"    So what: {it['so_what']}")
+              lines.append(f"    Quote: \"{it['quote'][:200]}\"")
+      if ai_error:
+          raw = sorted({f"{c['competitor']} ({c['product']})" for c in data["changes"]})
+          lines.append(f"\nAI summary failed ({ai_error}). Pages that changed, check by hand: {', '.join(raw)}")
+      if dropped:
+          lines.append(f"\n{dropped} item(s) dropped: quote not found on the page.")
+      if data["new_pages"]:
+          lines.append(f"\nStarted watching {len(data['new_pages'])} new page(s). Changes show from next week.")
+      for u in data["unreachable"]:
+          lines.append(f"\nUnreachable: {u['competitor']} {u['url']} ({u['error']})")
+
+      digest = "\n".join(lines)
+      open("digest.txt", "w", encoding="utf-8").write(digest)
+      print(digest)
+      Kestra.outputs({"items": len(items), "digest": digest[:3800]})
+
+  - id: remember_pages
+    type: io.kestra.plugin.core.kv.Set
+    key: market_watch_snapshots
+    kvType: STRING
+    value: "{{ read(outputs.collect.outputFiles['snapshots.json']) }}"
+    overwrite: true
+
+  - id: remember_digest
+    type: io.kestra.plugin.core.kv.Set
+    key: market_watch_last_digest
+    kvType: STRING
+    value: "{{ read(outputs.analyse.outputFiles['digest.txt']) }}"
+    overwrite: true
+
+  - id: send_digest
+    type: io.kestra.plugin.core.http.Request
+    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+    method: POST
+    headers:
+      Title: Market Watch
+      Tags: chart_with_upwards_trend
+    body: "{{ outputs.analyse.vars.digest }}"
+
+triggers:
+  - id: every_monday
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "37 7 * * 1"
+    timezone: Europe/Paris
