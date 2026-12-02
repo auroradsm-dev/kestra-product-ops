@@ -21,15 +21,20 @@ tasks:
     type: io.kestra.plugin.scripts.python.Script
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
     containerImage: python:3.13-slim
     beforeCommands:
-      - pip install -q requests beautifulsoup4 kestra
+      - pip install -q requests beautifulsoup4 kestra "psycopg[binary]"
     env:
       URL: "{{ inputs.watcher.url }}"
       ID: "{{ inputs.watcher.id }}"
       PREVIOUS: "{{ outputs.previous.value ?? '' }}"
+      APP: "{{ inputs.watcher.app ?? '' }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
     inputFiles:
       previous.txt: "{{ outputs.previous_text.value ?? '' }}"
+      events.py: "{{ read('lib/events.py') }}"
     outputFiles:
       - current.txt
       - diff.json
@@ -46,6 +51,10 @@ tasks:
 
       def finish(status, digest, text, message, save_hash, save_text, notify):
           open("current.txt", "w", encoding="utf-8").write(text)
+          if status in ("changed", "unreachable"):
+              from events import record
+              record([{"app": os.environ.get("APP"), "source": "change_watch", "kind": f"page_{status}",
+                       "subject": wid, "detail": message[:1000], "url": url}])
           json.dump({"removed": removed, "added": added}, open("diff.json", "w"))
           print(message)
           Kestra.outputs({"status": status, "hash": digest, "save_hash": save_hash,
@@ -110,17 +119,23 @@ tasks:
     runIf: "{{ outputs.fetch.vars.judge }}"
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
     containerImage: python:3.13-slim
     beforeCommands:
-      - pip install -q requests kestra
+      - pip install -q requests kestra "psycopg[binary]"
     env:
       MODELS: gemini-3.5-flash-lite,gemini-3.8-flash,gemini-3.6-flash,gemini-flash-latest
       GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
       RULES: "{{ (inputs.watcher.rules ?? []) | join(',') }}"
       CONTEXT: "{{ (inputs.watcher.context ?? []) | join(',') }}"
       MESSAGE: "{{ outputs.fetch.vars.message }}"
+      APP: "{{ inputs.watcher.app ?? '' }}"
+      WATCHER_ID: "{{ inputs.watcher.id }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
     inputFiles:
       diff.json: "{{ read(outputs.fetch.outputFiles['diff.json']) }}"
+      events.py: "{{ read('lib/events.py') }}"
     outputFiles:
       - proposal.json
     script: |
@@ -195,6 +210,11 @@ tasks:
               print(f"{model} failed ({resp.status_code}), trying the next model")
           resp.raise_for_status()
           answer = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
+          usage = resp.json().get("usageMetadata", {})
+          from events import record
+          record([{"app": os.environ.get("APP"), "source": "change_watch", "kind": "ai_call",
+                   "subject": os.environ.get("WATCHER_ID"), "model": model,
+                   "tokens_in": usage.get("promptTokenCount"), "tokens_out": usage.get("candidatesTokenCount")}])
           summary = answer.get("summary", "")
 
           dropped = []
@@ -273,6 +293,7 @@ tasks:
     wait: false
     inputs:
       watcher_id: "{{ inputs.watcher.id }}"
+      app: "{{ inputs.watcher.app ?? '' }}"
       source_url: "{{ inputs.watcher.url }}"
       proposal: "{{ read(outputs.judge.outputFiles['proposal.json']) }}"
 

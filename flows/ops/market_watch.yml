@@ -12,12 +12,17 @@ tasks:
     type: io.kestra.plugin.scripts.python.Script
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
     containerImage: python:3.13-slim
     beforeCommands:
-      - pip install -q requests beautifulsoup4 pyyaml kestra
+      - pip install -q requests beautifulsoup4 pyyaml kestra "psycopg[binary]"
+    env:
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
     inputFiles:
       pm.yml: "{{ read('pm.yml') }}"
       previous.json: "{{ outputs.previous.value ?? '' }}"
+      events.py: "{{ read('lib/events.py') }}"
     outputFiles:
       - snapshots.json
       - changes.json
@@ -25,6 +30,7 @@ tasks:
       import difflib, json, re, time, requests, yaml
       from bs4 import BeautifulSoup
       from kestra import Kestra
+      from events import record
 
       UA = "Mozilla/5.0 (compatible; kestra-product-ops/1.0; +https://github.com/auroradsm-dev/kestra-product-ops)"
       cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
@@ -65,7 +71,8 @@ tasks:
                   text, error = fetch(url)
                   if text is None:
                       print(f"UNREACHABLE {key}: {error}")
-                      unreachable.append({"product": product["name"], "competitor": comp["name"], "url": url, "error": error})
+                      unreachable.append({"product_id": product["id"], "product": product["name"],
+                                          "competitor": comp["name"], "url": url, "error": error})
                       if key in previous:
                           snapshots[key] = previous[key]
                       continue
@@ -91,6 +98,8 @@ tasks:
                       changes.append({"product": product["id"], "competitor": comp["name"], "url": url,
                                       "removed": removed[:30], "added": added[:30]})
 
+      record([{"app": u["product_id"], "source": "market_watch", "kind": "page_unreachable",
+               "subject": u["competitor"], "url": u["url"], "detail": u["error"]} for u in unreachable])
       json.dump(snapshots, open("snapshots.json", "w", encoding="utf-8"), ensure_ascii=False)
       json.dump({"changes": changes, "unreachable": unreachable, "new_pages": new_pages},
                 open("changes.json", "w", encoding="utf-8"), ensure_ascii=False)
@@ -100,20 +109,25 @@ tasks:
     type: io.kestra.plugin.scripts.python.Script
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
     containerImage: python:3.13-slim
     beforeCommands:
-      - pip install -q requests pyyaml kestra
+      - pip install -q requests pyyaml kestra "psycopg[binary]"
     env:
       GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
       WEEK: "{{ now() | date('d MMMM yyyy') }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
     inputFiles:
       pm.yml: "{{ read('pm.yml') }}"
       changes.json: "{{ read(outputs.collect.outputFiles['changes.json']) }}"
+      events.py: "{{ read('lib/events.py') }}"
     outputFiles:
       - digest.txt
     script: |
       import json, os, time, requests, yaml
       from kestra import Kestra
+      from events import record
 
       cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
       data = json.load(open("changes.json", encoding="utf-8"))
@@ -137,7 +151,7 @@ tasks:
                   '"summary": "...", "so_what": "...", "quote": "..."}]}\n\n'
                   f"OUR PRODUCTS:\n{pitches}\n\nCHANGES:\n{json.dumps(data['changes'], ensure_ascii=False)}"
               )
-              resp = None
+              resp, model = None, None
               for model in cfg.get("ai", {}).get("models", []):
                   for attempt in range(2):
                       resp = requests.post(
@@ -157,6 +171,9 @@ tasks:
                       break
                   print(f"{model} failed ({resp.status_code}), trying the next model")
               resp.raise_for_status()
+              usage = resp.json().get("usageMetadata", {})
+              record([{"source": "market_watch", "kind": "ai_call", "subject": "market_watch", "model": model,
+                       "tokens_in": usage.get("promptTokenCount"), "tokens_out": usage.get("candidatesTokenCount")}])
               answer = json.loads(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
 
               # No quote, no claim: the quote must really be in that competitor's changed sentences.
@@ -172,6 +189,11 @@ tasks:
                       dropped += 1
           except Exception as e:
               ai_error = str(e)[:200]
+
+      urls = {(c["product"], c["competitor"]): c["url"] for c in data["changes"]}
+      record([{"app": it["product"], "source": "market_watch", "kind": "competitor_move", "subject": it["competitor"],
+               "detail": f"[{it['label']}] {it['summary']} So what: {it['so_what']}",
+               "url": urls.get((it["product"], it["competitor"]))} for it in items])
 
       lines = [f"Market Watch, week of {os.environ['WEEK']}"]
       for pid, p in products.items():

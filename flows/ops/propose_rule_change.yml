@@ -9,6 +9,9 @@ inputs:
     type: STRING
   - id: proposal
     type: STRING
+  - id: app
+    type: STRING
+    required: false
 
 tasks:
   - id: ask_me
@@ -18,6 +21,28 @@ tasks:
     headers:
       Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/propose_rule_change/{{ execution.id }}"
     body: "Rule change waiting for you: {{ inputs.watcher_id }}. Tap to review and approve in Kestra."
+
+  - id: log_waiting
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q "psycopg[binary]"
+    env:
+      APP: "{{ inputs.app ?? '' }}"
+      WATCHER: "{{ inputs.watcher_id }}"
+      SOURCE: "{{ inputs.source_url }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
+    inputFiles:
+      events.py: "{{ read('lib/events.py') }}"
+    script: |
+      import os
+      from events import record
+      record([{"app": os.environ.get("APP"), "source": "approval", "kind": "awaiting_approval",
+               "subject": os.environ["WATCHER"], "url": os.environ["SOURCE"]}])
 
   - id: approval
     type: io.kestra.plugin.core.flow.Pause
@@ -30,29 +55,54 @@ tasks:
         required: false
 
   - id: rejected
-    type: io.kestra.plugin.core.log.Log
+    type: io.kestra.plugin.scripts.python.Script
     runIf: "{{ not outputs.approval.onResume.approved }}"
-    message: "Rejected by Aurora. Note: {{ outputs.approval.onResume.note ?? 'none' }}"
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q "psycopg[binary]"
+    env:
+      APP: "{{ inputs.app ?? '' }}"
+      WATCHER: "{{ inputs.watcher_id }}"
+      NOTE: "{{ outputs.approval.onResume.note ?? '' }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
+    inputFiles:
+      events.py: "{{ read('lib/events.py') }}"
+    script: |
+      import os
+      from events import record
+      print(f"Rejected by Aurora. Note: {os.environ.get('NOTE') or 'none'}")
+      record([{"app": os.environ.get("APP"), "source": "approval", "kind": "rejected",
+               "subject": os.environ["WATCHER"], "detail": os.environ.get("NOTE")}])
 
   - id: open_pr
     type: io.kestra.plugin.scripts.python.Script
     runIf: "{{ outputs.approval.onResume.approved }}"
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
     containerImage: python:3.13-slim
     beforeCommands:
-      - pip install -q requests kestra
+      - pip install -q requests kestra "psycopg[binary]"
     env:
       GH_TOKEN: "{{ secret('GITHUB_PR_TOKEN') }}"
+      APP: "{{ inputs.app ?? '' }}"
       WATCHER: "{{ inputs.watcher_id }}"
       SOURCE: "{{ inputs.source_url }}"
       EXEC_ID: "{{ execution.id }}"
+      EXECUTION_ID: "{{ execution.id }}"
       NOTE: "{{ outputs.approval.onResume.note ?? '' }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
     inputFiles:
       proposal.json: "{{ inputs.proposal }}"
+      events.py: "{{ read('lib/events.py') }}"
     script: |
       import base64, json, os, requests
       from kestra import Kestra
+      from events import record
 
       API = "https://api.github.com/repos/auroradsm-dev/mypettravel"
       H = {"Authorization": f"Bearer {os.environ['GH_TOKEN']}",
@@ -60,6 +110,8 @@ tasks:
       proposal = json.load(open("proposal.json"))
       watcher, source, exec_id = os.environ["WATCHER"], os.environ["SOURCE"], os.environ["EXEC_ID"]
       note = os.environ.get("NOTE", "").strip()
+      app = os.environ.get("APP")
+      record([{"app": app, "source": "approval", "kind": "approved", "subject": watcher, "detail": note}])
 
       def gh(method, path, **kw):
           r = requests.request(method, f"{API}{path}", headers=H, timeout=30, **kw)
@@ -144,6 +196,7 @@ tasks:
       pr = gh("POST", "/pulls", json={"title": f"Change Watch: {watcher} rule update",
                                       "head": branch, "base": "main", "body": "\n".join(body)})
       print(pr["html_url"])
+      record([{"app": app, "source": "approval", "kind": "pr_opened", "subject": watcher, "url": pr["html_url"]}])
       Kestra.outputs({"pr_url": pr["html_url"]})
 
   - id: tell_me_pr
