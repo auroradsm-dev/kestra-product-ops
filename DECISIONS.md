@@ -319,3 +319,21 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Sending:** from a dedicated Gmail account shown as "Kestra Product Ops", through Kestra's mail task, not from either app's domain. Recipient and sender live in secrets, not in this public repo.
 
 **Kit:** the report reads only pm.yml, catalog.yml, GitHub and the events log. Another PM sets their products, colours, impact numbers and risks in pm.yml and gets the same report.
+
+## 035: PRD Evidence Pack, AI drafts, I decide
+
+**Decision:** for one feature at a time, Kestra gathers the evidence it already has (competitor pages and moves, rule and API changes, health and incidents, risks, parked decisions, roadmap issues, past decisions). AI drafts the problem, evidence, two or three options with pros and cons, success measures and open questions. The draft is emailed to me. I pick the option and write why, in Kestra. The PRD opens as a pull request in the product's repo.
+
+**Why:**
+- Gathering evidence is the slow half of a PRD and the half most often skipped. Kestra already has it.
+- Every line cites a source, and claims about competitors must quote their page. Code drops anything that doesn't.
+- Missing evidence is shown, not invented. No users yet means "no customer evidence", not made up personas.
+- The decision stays mine, in my words. AI proposes options, it doesn't pick one.
+
+**Design lessons:**
+- The first version made me read the options in Kestra on a JSON preview. Nobody should make a product decision from JSON, so the draft now comes by email and Kestra is only for the click.
+- Options are proposals, not claims, so they don't need a quote. The first test dropped a good option for missing one.
+
+**Kit:** template in catalog/templates/prd.md, PRD folder per product in pm.yml. Another PM edits the template to match their company's format.
+
+**First real PRD:** Rule Builder, more origin countries, for Mypetravel.
