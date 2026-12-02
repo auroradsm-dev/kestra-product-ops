@@ -1,13 +1,8 @@
 id: weekly_report
 namespace: aurora.ops
-description: PM toolkit. Monday report for every product in pm.yml. Headline, what needs a decision, health, roadmap, risks, parked decisions, market and rules, AI cost.
+description: PM toolkit. Weekly Product report for every product in pm.yml, sent as an HTML email. Summary, at a glance, decisions, health with incident impact, roadmap board, market and rules, risks and parked decisions.
 
 tasks:
-  - id: market_digest
-    type: io.kestra.plugin.core.kv.Get
-    key: market_watch_last_digest
-    errorOnMissing: false
-
   - id: write
     type: io.kestra.plugin.scripts.python.Script
     taskRunner:
@@ -19,30 +14,46 @@ tasks:
     env:
       DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
       GEMINI_KEY: "{{ secret('GEMINI_API_KEY') }}"
-      NTFY_TOPIC: "{{ secret('NTFY_TOPIC') }}"
+      CONTACT: "{{ secret('REPORT_CONTACT') }}"
       EXECUTION_ID: "{{ execution.id }}"
-      RUN_URL: "https://ops.geekasong.com/ui/main/executions/aurora.ops/weekly_report/{{ execution.id }}"
+      KESTRA_URL: "https://ops.geekasong.com/ui/main/executions"
     inputFiles:
       pm.yml: "{{ read('pm.yml') }}"
+      catalog.yml: "{{ read('catalog.yml') }}"
       events.py: "{{ read('lib/events.py') }}"
     outputFiles:
+      - report.html
       - report.txt
     script: |
-      import datetime as dt, os, time, requests, yaml, psycopg
+      import datetime as dt, html, os, re, time, urllib.parse, requests, yaml, psycopg
       from zoneinfo import ZoneInfo
       from kestra import Kestra
       from events import record
 
       PARIS = ZoneInfo("Europe/Paris")
       cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+      catalog = yaml.safe_load(open("catalog.yml", encoding="utf-8"))
       rep = cfg.get("report", {})
       target = float(rep.get("uptime_target", 99.5))
       stale_days = int(rep.get("stale_days", 14))
       now = dt.datetime.now(dt.timezone.utc)
       since = now - dt.timedelta(days=7)
       today = now.astimezone(PARIS).date()
+      KESTRA = os.environ["KESTRA_URL"]
+      RUN_URL = f"{KESTRA}/aurora.ops/weekly_report/{os.environ['EXECUTION_ID']}"
       GH = {"Accept": "application/vnd.github+json",
             "User-Agent": "kestra-product-ops/1.0 (+https://github.com/auroradsm-dev/kestra-product-ops)"}
+      PALETTE = ["#14928f", "#d14b8f", "#7c63e0", "#d97706", "#2563eb"]
+      e = html.escape
+
+      products = []
+      for i, p in enumerate(rep.get("products", [])):
+          p = dict(p)
+          p.setdefault("id", p.get("health_app") or p["name"].lower().replace(" ", "_"))
+          p.setdefault("color", PALETTE[i % len(PALETTE)])
+          products.append(p)
+      by_id = {p["id"]: p for p in products}
+      watched = {p["id"] for p in cfg.get("products", []) if p.get("competitors")}
 
       def gh(path, **params):
           r = requests.get(f"https://api.github.com{path}", headers=GH, params=params, timeout=30)
@@ -52,19 +63,20 @@ tasks:
       def as_date(v):
           return v if isinstance(v, dt.date) else dt.date.fromisoformat(str(v))
 
-      def when(ts):
-          return ts.astimezone(PARIS).strftime("%a %d %b %H:%M")
+      def nice_date(d):
+          return f"{as_date(d).day} {as_date(d).strftime('%b')}"
 
+      def when(ts):
+          return ts.astimezone(PARIS).strftime("%A %d %b at %H:%M")
+
+      # ---------------- data ----------------
       conn = psycopg.connect(host="kestra_postgres", dbname="monitor", user="monitor_app",
                              password=os.environ["DB_PASSWORD"], connect_timeout=10)
-
       def q(sql, *args):
           with conn.cursor() as cur:
               cur.execute(sql, args)
               return cur.fetchall()
-
-      # ---------- data ----------
-      uptime = {app: (total, good) for app, total, good in q(
+      uptime = {a: (t, g) for a, t, g in q(
           "SELECT app, count(*), count(*) FILTER (WHERE ok) FROM check_results "
           "WHERE checked_at > now() - interval '7 days' AND check_id NOT LIKE 'ssl %%' GROUP BY app")}
       incidents = q(
@@ -73,192 +85,387 @@ tasks:
           "WHERE checked_at > now() - interval '7 days' AND NOT ok AND check_id NOT LIKE 'ssl %%' "
           "GROUP BY app, check_id ORDER BY count(*) DESC")
       slowest = {}
-      for app, check, avg_ms, max_ms in q(
-          "SELECT app, check_id, round(avg(ms)), max(ms) FROM check_results "
-          "WHERE checked_at > now() - interval '7 days' AND ms IS NOT NULL GROUP BY app, check_id ORDER BY avg(ms) DESC"):
-          slowest.setdefault(app, (check, avg_ms, max_ms))
+      for a, c, avg_ms in q("SELECT app, check_id, round(avg(ms)) FROM check_results WHERE checked_at > now() - interval '7 days' "
+                            "AND ms IS NOT NULL GROUP BY app, check_id ORDER BY avg(ms) DESC"):
+          slowest.setdefault(a, (c, avg_ms))
       ssl = q("SELECT DISTINCT ON (check_id) check_id, ok, reason FROM check_results "
               "WHERE check_id LIKE 'ssl %%' ORDER BY check_id, checked_at DESC")
       events = q("SELECT happened_at, app, source, kind, subject, detail, url, model, tokens_in, tokens_out "
-                 "FROM events WHERE happened_at > now() - interval '7 days' ORDER BY happened_at")
-      pending = q("SELECT e.subject, e.url, e.execution_id, e.happened_at FROM events e "
+                 "FROM events WHERE happened_at > now() - interval '7 days' AND coalesce(subject, '') NOT LIKE 'test\\_%%' "
+                 "ORDER BY happened_at")
+      pending = q("SELECT e.app, e.subject, e.url, e.execution_id, e.happened_at FROM events e "
                   "WHERE e.kind = 'awaiting_approval' AND NOT EXISTS (SELECT 1 FROM events d "
                   "WHERE d.execution_id = e.execution_id AND d.kind IN ('approved', 'rejected')) ORDER BY e.happened_at")
       conn.close()
 
-      roadmap, cw_prs, gh_errors = {}, [], []
-      for p in rep.get("products", []):
+      third_party = {(a["id"], c["id"]) for a in catalog.get("apps", []) for c in a.get("checks", []) if c.get("third_party")}
+
+      board, cw_prs, gh_errors = {}, [], []
+      for p in products:
           repo = p.get("repo")
           if not repo:
               continue
           try:
-              open_issues = [i for i in gh(f"/repos/{repo}/issues", state="open", per_page=100) if "pull_request" not in i]
+              issues = [i for i in gh(f"/repos/{repo}/issues", state="open", per_page=100) if "pull_request" not in i]
               closed = [i for i in gh(f"/repos/{repo}/issues", state="closed", since=since.isoformat(), per_page=100)
-                        if "pull_request" not in i and i.get("closed_at") and i["closed_at"] >= since.isoformat()[:19]]
+                        if "pull_request" not in i and (i.get("closed_at") or "") >= since.isoformat()[:19]]
               commits = gh(f"/repos/{repo}/commits", since=since.isoformat(), per_page=100)
               for pr in gh(f"/repos/{repo}/pulls", state="open", per_page=100):
                   if pr["head"]["ref"].startswith("change-watch/"):
-                      cw_prs.append((p["name"], pr["title"], pr["html_url"]))
-              roadmap[p["name"]] = (open_issues, closed, commits)
-          except Exception as e:
-              gh_errors.append(f"{repo}: {str(e)[:120]}")
+                      cw_prs.append((p, pr["title"], pr["html_url"]))
+              lab = lambda name: [i for i in issues if name in [l["name"] for l in i.get("labels", [])]]
+              board[p["id"]] = {"now": lab("now"), "next": lab("next"), "later": lab("later"),
+                                "closed": closed, "commits": len(commits)}
+          except Exception as ex:
+              gh_errors.append(f"{repo}: {str(ex)[:120]}")
 
-      def labelled(issues, name):
-          return [i for i in issues if name in [l["name"] for l in i.get("labels", [])]]
+      def age_days(i):
+          return (now - dt.datetime.fromisoformat(i["updated_at"].replace("Z", "+00:00"))).days
 
-      # ---------- sections ----------
-      S = {}
-
-      decide = []
-      for subject, url, exec_id, at in pending:
-          decide.append(f"- Approve or reject the rule change for {subject} (waiting since {when(at)})")
-      for name, title, url in cw_prs:
-          decide.append(f"- Review and merge or close: {title} ({url})")
-      unreachable = sorted({f"{s} ({src.replace('_', ' ')})" for _, _, src, kind, s, *_ in events if kind == "page_unreachable"})
-      if unreachable:
-          decide.append(f"- Sources unreachable this week, swap or fix: {', '.join(unreachable)}")
+      # ---------------- decisions ----------------
+      decisions = []   # (product, title, text, button_label, button_url, link_label, link_url)
+      for app, subject, url, exec_id, at in pending:
+          p = by_id.get(app) or {"name": "Change Watch", "color": "#6b7280"}
+          decisions.append((p, f"Rule change waiting for approval: {subject}",
+                            f"Change Watch found a change on an official page and the AI proposes an edit. Waiting since {when(at)}.",
+                            "Review and approve", f"{KESTRA}/aurora.ops/propose_rule_change/{exec_id}", "Read the source", url))
+      for p, title, url in cw_prs:
+          decisions.append((p, title, "Approved in Kestra. The pull request is open and needs your review before it merges.",
+                            "Review the pull request", url, None, None))
       for r in cfg.get("risks", []):
           if as_date(r["review_by"]) <= today:
-              decide.append(f"- Risk review due: {r['product']}, {r['risk']}")
+              decisions.append((by_id.get(r.get("product", "").lower(), {"name": r.get("product", ""), "color": "#6b7280"}),
+                                f"Risk review due: {r['risk']}", f"Plan on file: {r['mitigation']}", None, None, None, None))
       for pk in cfg.get("parked", []):
           if as_date(pk["review_by"]) <= today:
-              decide.append(f"- Parked decision due for review: {pk['product']}, {pk['item']} (revisit when: {pk['revisit_when']})")
-      S["Needs your decision"] = decide or ["- Nothing waiting on you."]
+              decisions.append(({"name": pk.get("product", ""), "color": "#6b7280"}, f"Parked decision due: {pk['item']}",
+                                f"Revisit when: {pk['revisit_when']}", None, None, None, None))
+      unreachable = sorted({s for _, _, src, kind, s, *_ in events if kind == "page_unreachable"})
+      if unreachable:
+          decisions.append(({"name": "Watchers", "color": "#6b7280"}, "Sources unreachable this week",
+                            f"Swap or fix: {', '.join(unreachable)}.", None, None, None, None))
 
-      health = []
-      for p in rep.get("products", []):
-          app = p.get("health_app")
-          if not app:
-              continue
-          total, good = uptime.get(app, (0, 0))
-          if not total:
-              health.append(f"- {p['name']}: no checks ran this week.")
-              continue
-          pct = 100 * good / total
-          flag = "on target" if pct >= target else f"BELOW the {target}% target"
-          health.append(f"- {p['name']}: {pct:.1f}% of {total} checks passed, {flag}.")
-          if app in slowest:
-              c, avg_ms, max_ms = slowest[app]
-              health.append(f"  Slowest: {c}, {avg_ms:.0f} ms on average, {max_ms} ms at worst.")
-          for a, c, n, first, last, reason in incidents:
-              if a == app:
-                  health.append(f"  Incident: {c} failed in {n} run(s), {when(first)} to {when(last)}. Last reason: {reason}")
-      S["Health"] = health or ["- No apps with health checks."]
+      # ---------------- incidents with impact ----------------
+      incident_cards = []
+      for app, check, n, first, last, reason in incidents:
+          p = by_id.get(app, {"name": app, "color": "#6b7280"})
+          hours = max(int(n), 1)
+          users = int(p.get("users_per_hour", 0) or 0) * hours
+          cost = float(p.get("revenue_per_hour_eur", 0) or 0) * hours
+          reputation = "Low" if users == 0 else ("Medium" if hours < 3 else "High")
+          plan = None
+          for r in cfg.get("risks", []):
+              if check in (r.get("checks") or []):
+                  plan = r["mitigation"]
+          cause = "third party" if (app, check) in third_party else "our side"
+          span = f"{when(first)}, one hourly check" if n == 1 else f"{when(first)} to {when(last)}, {n} hourly checks"
+          incident_cards.append((p, check, span, reason, users, cost, reputation, hours, cause, plan))
 
-      road = []
-      for name, (open_issues, closed, commits) in roadmap.items():
-          now_i, next_i, later_i = labelled(open_issues, "now"), labelled(open_issues, "next"), labelled(open_issues, "later")
-          road.append(f"- {name}: {len(now_i)} now, {len(next_i)} next, {len(later_i)} later. "
-                      f"{len(commits)} commit(s) and {len(closed)} issue(s) closed this week.")
-          for i in now_i:
-              age = (now - dt.datetime.fromisoformat(i["updated_at"].replace("Z", "+00:00"))).days
-              drift = f" DRIFT: untouched for {age} days." if age >= stale_days else ""
-              road.append(f"  Now: {i['title']}{drift}")
-          for i in closed:
-              road.append(f"  Shipped: {i['title']}")
-          if now_i and not commits:
-              road.append("  DRIFT: there are Now items but no commits this week.")
-      road += [f"- GitHub not reachable for {e}" for e in gh_errors]
-      S["Roadmap: planned vs shipped"] = road or ["- No repos configured."]
-
-      risk = []
-      for name, d in (cfg.get("expiries") or {}).items():
-          days = (as_date(d) - today).days
-          if days <= 30:
-              risk.append(f"- AUTO: {name} expires in {days} day(s) ({d}).")
-      for check, ok, reason in ssl:
-          if not ok:
-              risk.append(f"- AUTO: {check}: {reason}")
-      for a, c, n, first, last, reason in incidents:
-          if n >= 3:
-              risk.append(f"- AUTO: {a} {c} keeps failing ({n} runs this week).")
-      for r in cfg.get("risks", []):
-          due = " REVIEW DUE." if as_date(r["review_by"]) <= today else ""
-          risk.append(f"- {r['product']}: {r['risk']} Mitigation: {r['mitigation']}{due}")
-      S["Risks"] = risk or ["- None listed."]
-
-      park = [f"- Constraint: {c}" for c in cfg.get("constraints", [])]
-      for pk in cfg.get("parked", []):
-          due = " DUE FOR REVIEW." if as_date(pk["review_by"]) <= today else f" Review by {pk['review_by']}."
-          park.append(f"- Parked: {pk['product']}, {pk['item']}. Revisit when: {pk['revisit_when']}{due}")
-      S["Constraints and parked decisions"] = park or ["- None listed."]
-
-      market = []
+      # ---------------- market and rules ----------------
+      moves = []
       for at, app, src, kind, subject, detail, url, *_ in events:
           if kind == "competitor_move":
-              market.append(f"- {app}: {subject} {detail}")
-      changed = sorted({s for _, _, src, kind, s, *_ in events if src == "change_watch" and kind == "page_changed"})
-      if changed:
-          market.append(f"- Rule and API pages that changed: {', '.join(changed)}")
-      kinds = [kind for _, _, src, kind, *_ in events if src == "approval"]
-      if kinds:
-          market.append(f"- Rule changes: {kinds.count('awaiting_approval')} proposed, {kinds.count('approved')} approved, "
-                        f"{kinds.count('rejected')} rejected, {kinds.count('pr_opened')} PR(s) opened.")
-      S["Market and rules"] = market or ["- No competitor moves or rule changes this week."]
+              m = re.match(r"^\[(\w+)\] (.*?) So what: (.*)$", detail or "", re.S)
+              label, summary, so_what = (m.groups() if m else ("other", detail or "", ""))
+              moves.append((by_id.get(app, {"name": app, "color": "#6b7280"}), subject, label, summary, so_what, url))
+      changed_pages = sorted({s for _, _, src, kind, s, *_ in events if src == "change_watch" and kind == "page_changed"})
+      ak = [kind for _, _, src, kind, *_ in events if src == "approval"]
 
+      # ---------------- AI cost ----------------
       prices = rep.get("ai_prices_usd_per_million", {})
-      cost, by_source, calls = 0.0, {}, 0
+      cost_ai, calls = 0.0, 0
       for at, app, src, kind, subject, detail, url, model, tin, tout in events:
-          if kind != "ai_call":
-              continue
-          pr = prices.get(model) or prices.get("default") or {"in": 0, "out": 0}
-          c = (tin or 0) / 1e6 * pr["in"] + (tout or 0) / 1e6 * pr["out"]
-          cost += c
-          calls += 1
-          by_source[src] = by_source.get(src, 0) + c
-      split = ", ".join(f"{k.replace('_', ' ')} ${v:.4f}" for k, v in sorted(by_source.items())) or "none"
-      S["AI cost (estimate, paid tier prices)"] = [f"- {calls} AI call(s), about ${cost:.4f} this week. By flow: {split}."]
+          if kind == "ai_call":
+              pr = prices.get(model) or prices.get("default") or {"in": 0, "out": 0}
+              cost_ai += (tin or 0) / 1e6 * pr["in"] + (tout or 0) / 1e6 * pr["out"]
+              calls += 1
 
-      body = []
-      for title, lines in S.items():
-          body.append(f"{title.upper()}\n" + "\n".join(lines))
-      body_text = "\n\n".join(body)
+      # ---------------- at a glance ----------------
+      G, A, N = ("#e8f5ee", "#166b45"), ("#fdf3e1", "#8a5a0a"), ("#f3f4f6", "#6b7280")
+      glance = {}
+      for p in products:
+          pid, cells = p["id"], {}
+          app = p.get("health_app")
+          if app and uptime.get(app, (0, 0))[0]:
+              t, g = uptime[app]
+              pct = 100 * g / t
+              n_inc = sum(1 for i in incidents if i[0] == app)
+              cells["Health"] = (f"{pct:.1f}%" + (f", {n_inc} incident{'s' if n_inc > 1 else ''}" if n_inc else ""),
+                                 G if pct >= target and not n_inc else A)
+          else:
+              cells["Health"] = ("Not monitored", N)
+          n_dec = sum(1 for d in decisions if d[0].get("id") == pid)
+          cells["Decisions"] = ("None", G) if not n_dec else (f"{n_dec} waiting", A)
+          b = board.get(pid)
+          if not b:
+              cells["Roadmap"] = ("No repo", N)
+          elif any(age_days(i) >= stale_days for i in b["now"]):
+              cells["Roadmap"] = ("Drifting", A)
+          elif b["now"]:
+              cells["Roadmap"] = (f"{len(b['now'])} in progress", G)
+          elif b["commits"]:
+              cells["Roadmap"] = ("Work off plan", A)
+          else:
+              cells["Roadmap"] = ("Nothing in now", N)
+          n_mov = sum(1 for m in moves if m[0].get("id") == pid)
+          cells["Market"] = (f"{n_mov} move{'s' if n_mov > 1 else ''}", A) if n_mov else (("Quiet", G) if pid in watched else ("Not tracked", N))
+          glance[pid] = cells
 
-      # ---------- AI headline ----------
-      headline = "Headline unavailable this week."
+      # ---------------- AI summary (facts in, prose out; numbers stay in code) ----------------
+      facts = [f"Decisions waiting: {len(decisions)}."]
+      for p in products:
+          c = glance[p["id"]]
+          facts.append(f"{p['name']}: health {c['Health'][0]}, roadmap {c['Roadmap'][0]}, market {c['Market'][0]}.")
+      for p, check, span, reason, users, cost, rep_i, hours, cause, plan in incident_cards:
+          facts.append(f"Incident on {p['name']}: {check} failed, {span}, cause {cause}, {users} users affected.")
+      for p, comp, label, summary, so_what, url in moves:
+          facts.append(f"Competitor move for {p['name']}: {comp}, {summary}")
+      summary_text = "No summary this week."
       try:
-          prompt = ("Write the headline of a product manager's weekly report. Exactly 3 short lines, plain words, "
-                    "no adjectives, no emoji. Use only facts in the report below. Lead with anything that needs a decision.\n\n"
-                    + body_text)
+          prompt = ("Write the opening summary of a product manager's weekly report: 2 or 3 short plain sentences, "
+                    "no adjectives, no emoji, no greeting. Use only these facts. Lead with anything that needs a decision. "
+                    "If nothing needs a decision, say so first.\n\n" + "\n".join(facts))
           resp, model = None, None
           for model in cfg.get("ai", {}).get("models", []):
-              resp = requests.post(
-                  f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-                  headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
-                  json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0}},
-                  timeout=120)
+              resp = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                   headers={"x-goog-api-key": os.environ["GEMINI_KEY"]},
+                                   json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0}},
+                                   timeout=120)
               if resp.ok:
                   break
               print(f"{model} failed ({resp.status_code}), trying the next model")
               time.sleep(5)
           resp.raise_for_status()
           data = resp.json()
-          headline = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-          usage = data.get("usageMetadata", {})
-          record([{"source": "weekly_report", "kind": "ai_call", "subject": "headline", "model": model,
-                   "tokens_in": usage.get("promptTokenCount"), "tokens_out": usage.get("candidatesTokenCount")}])
-      except Exception as e:
-          print(f"Headline failed: {e}")
+          summary_text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+          u = data.get("usageMetadata", {})
+          record([{"source": "weekly_report", "kind": "ai_call", "subject": "summary", "model": model,
+                   "tokens_in": u.get("promptTokenCount"), "tokens_out": u.get("candidatesTokenCount")}])
+      except Exception as ex:
+          print(f"Summary failed: {ex}")
 
-      week = f"{(today - dt.timedelta(days=7)).strftime('%d %b')} to {today.strftime('%d %b %Y')}"
-      report = f"WEEKLY PM REPORT, {week}\n\n{headline}\n\n{body_text}\n"
-      open("report.txt", "w", encoding="utf-8").write(report)
-      print(report)
+      # ---------------- HTML ----------------
+      INK, BODY, MUTED, LINK = "#111827", "#374151", "#4b5563", "#5b47c4"
+      def h2(text):
+          return f'<div style="font-size:20px;font-weight:700;color:{INK};">{e(text)}</div>'
+      def section(inner, top=40):
+          return f'<tr><td style="padding:{top}px 20px 0 20px;">{inner}</td></tr>'
+      def link(label, url):
+          return f'<a href="{e(url)}" style="color:{LINK};">{e(label)}</a>' if url else ""
+      def button(label, url, bg="#6d55d6"):
+          return (f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr><td style="background:{bg};border-radius:8px;">'
+                  f'<a href="{e(url)}" style="display:inline-block;padding:10px 18px;color:#ffffff;font-size:15px;font-weight:600;text-decoration:none;">{e(label)}</a>'
+                  f'</td></tr></table>')
+      def dot(color, block=False):
+          d = "display:block;margin-bottom:3px;" if block else "display:inline-block;margin-right:8px;"
+          return f'<span style="{d}width:9px;height:9px;border-radius:50%;background:{color};"></span>'
 
-      # ---------- send: ntfy caps a message at about 4,000 characters ----------
-      parts, current = [], f"{headline}\n\nFull run: {os.environ['RUN_URL']}"
-      for block in body:
-          if len(current) + len(block) + 2 > 3500:
-              parts.append(current)
-              current = block
-          else:
-              current += "\n\n" + block
-      parts.append(current)
-      for n, text in enumerate(parts, 1):
-          requests.post(f"https://ntfy.sh/{os.environ['NTFY_TOPIC']}", data=text.encode("utf-8"), timeout=30,
-                        headers={"Title": f"Weekly PM report ({n}/{len(parts)})", "Tags": "clipboard",
-                                 "Click": os.environ["RUN_URL"]}).raise_for_status()
-      Kestra.outputs({"headline": headline, "messages": len(parts)})
+      start = (today - dt.timedelta(days=7))
+      week = f"{start.day} {start.strftime('%B')} to {today.day} {today.strftime('%B %Y')}"
+      parts = []
+
+      stripe = "".join(f'<td style="height:5px;background:{p["color"]};font-size:0;line-height:0;">&nbsp;</td>' for p in products)
+      parts.append(f'<tr><td><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>{stripe}</tr></table></td></tr>')
+      parts.append(section(
+          f'<div style="font-size:28px;font-weight:700;line-height:1.2;color:{INK};">Weekly Product report</div>'
+          f'<div style="font-size:15px;color:#6b7280;margin-top:6px;">{e(week)}</div>'
+          f'<p style="margin:20px 0 0 0;font-size:18px;line-height:1.7;color:{INK};">{e(summary_text)}</p>', top=34))
+
+      head = "<td></td>" + "".join(f'<td style="padding:0 5px 4px 5px;font-weight:600;color:{INK};font-size:13px;">{dot(p["color"], True)}{e(p["name"])}</td>' for p in products)
+      rows = ""
+      for dim in ("Health", "Decisions", "Roadmap", "Market"):
+          rows += f'<tr><td style="padding:8px 4px 8px 0;color:{MUTED};font-size:13px;">{dim}</td>'
+          for p in products:
+              txt, (bg, fg) = glance[p["id"]][dim]
+              rows += f'<td style="padding:8px 5px;background:{bg};color:{fg};border-radius:6px;">{e(txt)}</td>'
+          rows += "</tr>"
+      parts.append(section(f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;line-height:1.35;border-collapse:separate;border-spacing:3px;"><tr>{head}</tr>{rows}</table>', top=30))
+
+      dec_html = h2("Needs your decision")
+      if not decisions:
+          dec_html += f'<p style="margin:4px 0 0 0;color:{BODY};">Nothing this week.</p>'
+      for p, title, text, blabel, burl, llabel, lurl in decisions:
+          dec_html += (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;background:#f5f3ff;border-radius:10px;"><tr><td style="padding:16px;">'
+                       f'<div style="font-size:13px;color:#6d55d6;">{e(p.get("name", ""))}</div>'
+                       f'<div style="font-size:17px;font-weight:700;color:{INK};margin-top:2px;">{e(title)}</div>'
+                       f'<p style="margin:4px 0 0 0;font-size:15px;color:{BODY};">{e(text)}</p>'
+                       + (button(blabel, burl) if burl else "")
+                       + (f'<div style="margin-top:10px;font-size:15px;">{link(llabel, lurl)}</div>' if lurl else "")
+                       + '</td></tr></table>')
+      parts.append(section(dec_html))
+
+      hl = h2("Health") + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:6px;">'
+      health_products = [p for p in products if p.get("health_app")]
+      for idx, p in enumerate(health_products):
+          t, g = uptime.get(p["health_app"], (0, 0))
+          pct = 100 * g / t if t else 0
+          color = "#166b45" if pct >= target else "#a8650a"
+          slow = slowest.get(p["health_app"])
+          sub = f"{t} checks" + (f", slowest {slow[1]:.0f} ms" if slow else "") + ("" if pct >= target else f", target {target}%")
+          border = "border-bottom:1px solid #eceff3;" if idx < len(health_products) - 1 else ""
+          hl += (f'<tr><td style="padding:10px 0;{border}"><b>{e(p["name"])}</b> <span style="color:{MUTED};font-size:15px;">{e(sub)}</span></td>'
+                 f'<td align="right" style="padding:10px 0;{border}font-size:18px;font-weight:700;color:{color};">{pct:.1f}%</td></tr>' if t else
+                 f'<tr><td style="padding:10px 0;{border}"><b>{e(p["name"])}</b> <span style="color:{MUTED};font-size:15px;">no checks ran</span></td><td></td></tr>')
+      hl += "</table>"
+      for p, check, span, reason, users, cost, rep_i, hours, cause, plan in incident_cards:
+          users_note = " no users yet" if not p.get("users_per_hour") else ""
+          cost_note = "" if p.get("revenue_per_hour_eur") else ""
+          def stat(v, label):
+              return (f'<td width="25%" valign="top" style="padding-right:8px;"><div style="font-size:20px;font-weight:700;color:{INK};">{e(v)}</div>'
+                      f'<div style="font-size:13px;color:{MUTED};line-height:1.35;">{e(label)}</div></td>')
+          plan_html = (f'<b>Mitigation plan:</b> {e(plan)}' if plan else
+                       '<b>Mitigation plan:</b> none yet. Add a risk covering this check in pm.yml.')
+          hl += (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;background:#fffaf2;border-radius:10px;"><tr><td style="padding:16px;">'
+                 f'<div style="font-size:17px;font-weight:700;color:{INK};">Incident: {e(p["name"])} {e(check)} failing</div>'
+                 f'<p style="margin:4px 0 0 0;font-size:15px;color:{BODY};">{e(span)}. Last reason: {e(reason or "unknown")}</p>'
+                 f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px;"><tr>'
+                 + stat(f"{users}", "users affected" + ("," + users_note if users_note else ""))
+                 + stat(f"€{cost:,.0f}", "cost")
+                 + stat(rep_i, "reputation")
+                 + stat(f"{hours} hour{'s' if hours > 1 else ''}", cause)
+                 + f'</tr></table><p style="margin:14px 0 0 0;font-size:15px;color:{INK};">{plan_html}</p></td></tr></table>')
+      for check, ok, reason in ssl:
+          if not ok:
+              hl += f'<p style="margin:12px 0 0 0;font-size:15px;color:#8a5a0a;"><b>{e(check)}:</b> {e(reason)}</p>'
+      parts.append(section(hl))
+
+      ST = {"Now": ("#4c3bb0", "#ffffff"), "Next": ("#e5e7eb", INK), "Later": ("#f3f4f6", MUTED)}
+      GRID = "1px solid #e2e5eb"
+      def sticky(i, bg, half=False, now_col=False):
+          meta = ""
+          if now_col:
+              a = age_days(i)
+              meta = ("Started this week" if (now - dt.datetime.fromisoformat(i["created_at"].replace("Z", "+00:00"))).days < 7
+                      else ("Updated today" if a == 0 else f"Updated {a} days ago"))
+              if a >= stale_days:
+                  meta = f"Drifting, untouched {a} days"
+          w = ("display:inline-block;box-sizing:border-box;width:47%;vertical-align:top;margin:0 2% 6px 0;" if half
+               else "display:block;margin:0 0 6px 0;")
+          m = f'<div style="font-size:11px;color:{MUTED};margin-top:3px;font-weight:400;">{e(meta)}</div>' if meta else ""
+          return (f'<a href="{e(i["html_url"])}" style="text-decoration:none;"><div style="{w}background:{bg};border-radius:3px;padding:8px 9px;'
+                  f'font-size:13px;line-height:1.35;color:{INK};font-weight:{600 if now_col else 400};">{e(i["title"])}{m}</div></a>')
+      def tint(hexc, a):
+          r, g, b = int(hexc[1:3], 16), int(hexc[3:5], 16), int(hexc[5:7], 16)
+          return "#%02x%02x%02x" % tuple(round(255 - (255 - c) * a) for c in (r, g, b))
+      totals = {k: sum(len(b[k]) for b in board.values()) for k in ("now", "next", "later")}
+      shipped = [(p, i) for p in products for i in board.get(p["id"], {}).get("closed", [])]
+      rm = h2("Roadmap") + (f'<p style="margin:4px 0 14px 0;font-size:15px;color:{BODY};">{totals["now"]} in progress, {totals["next"]} next, '
+                            f'{totals["later"]} later. ' + (f"Shipped this week: {', '.join(i['title'] for _, i in shipped)}." if shipped else "Nothing shipped yet this week.") + '</p>')
+      rm += f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;table-layout:fixed;"><tr>'
+      for name, w in (("Now", "28%"), ("Next", "28%"), ("Later", "44%")):
+          bg, fg = ST[name]
+          rm += f'<td width="{w}" style="border:{GRID};background:{bg};color:{fg};padding:8px 10px;font-size:14px;font-weight:700;">{name}</td>'
+      rm += "</tr>"
+      for p in products:
+          b = board.get(p["id"])
+          if not b:
+              continue
+          stick = tint(p["color"], 0.18)
+          rm += (f'<tr><td colspan="3" style="border:{GRID};border-left:4px solid {p["color"]};background:{tint(p["color"], 0.07)};padding:8px 10px;'
+                 f'font-size:15px;font-weight:700;color:{INK};">{e(p["name"])}</td></tr><tr>'
+                 f'<td valign="top" style="border:{GRID};padding:8px 8px 2px 8px;">{"".join(sticky(i, stick, now_col=True) for i in b["now"])}</td>'
+                 f'<td valign="top" style="border:{GRID};padding:8px 8px 2px 8px;">{"".join(sticky(i, stick) for i in b["next"])}</td>'
+                 f'<td valign="top" style="border:{GRID};padding:8px 8px 2px 8px;">{"".join(sticky(i, stick, half=True) for i in b["later"])}</td></tr>')
+      rm += "</table>"
+      for p in products:
+          b = board.get(p["id"])
+          if b and b["commits"] and not b["now"]:
+              rm += (f'<p style="margin:14px 0 0 0;font-size:15px;color:#8a5a0a;">{e(p["name"])} shipped {b["commits"]} change{"s" if b["commits"] > 1 else ""} '
+                     f'with no roadmap item behind them. Add them next time so the plan matches the work.</p>')
+      for err in gh_errors:
+          rm += f'<p style="margin:8px 0 0 0;font-size:14px;color:#8a5a0a;">GitHub not reachable for {e(err)}</p>'
+      parts.append(section(rm))
+
+      mk = h2("Market and rules")
+      if not moves:
+          mk += f'<p style="margin:4px 0 0 0;color:{BODY};">No competitor moves this week.</p>'
+      for p, comp, label, summary, so_what, url in moves:
+          mk += (f'<div style="font-size:13px;color:{MUTED};margin-top:12px;">{e(p.get("name", ""))} competitor, {e(label)}</div>'
+                 f'<div style="font-size:17px;font-weight:700;color:{INK};">{e(summary if comp.lower() in summary.lower() else comp + ": " + summary)}</div>'
+                 + (f'<p style="margin:4px 0 0 0;font-size:15px;color:{BODY};"><b style="color:{INK};">Why it matters:</b> {e(so_what)} {link("See the page", url)}</p>' if so_what else ""))
+      also = []
+      if changed_pages:
+          also.append(f"watched pages that changed: {', '.join(changed_pages)}")
+      if ak:
+          also.append(f"rule changes: {ak.count('awaiting_approval')} proposed, {ak.count('approved')} approved, "
+                      f"{ak.count('rejected')} rejected, {ak.count('pr_opened')} pull request{'s' if ak.count('pr_opened') != 1 else ''} opened")
+      if also:
+          mk += f'<p style="margin:12px 0 0 0;font-size:15px;color:{BODY};">Also this week: {e("; ".join(also))}.</p>'
+      parts.append(section(mk))
+
+      risks = sorted(cfg.get("risks", []), key=lambda r: as_date(r["review_by"]))
+      parked = sorted(cfg.get("parked", []), key=lambda r: as_date(r["review_by"]))
+      auto = []
+      for name, d in (cfg.get("expiries") or {}).items():
+          days = (as_date(d) - today).days
+          if days <= 30:
+              auto.append(f"{name} expires in {days} day{'s' if days != 1 else ''}, on {nice_date(d)}.")
+      for a, c, n, first, last, reason in incidents:
+          if n >= 3:
+              auto.append(f"{by_id.get(a, {'name': a})['name']} {c} keeps failing: {n} times this week.")
+      def rows_of(items, title_key, sub):
+          out = ""
+          for idx, it in enumerate(items):
+              due = as_date(it["review_by"]) <= today
+              border = "border-bottom:1px solid #eceff3;" if idx < len(items) - 1 else ""
+              out += (f'<tr><td style="padding:9px 0;{border}"><div style="font-size:15px;color:{INK};line-height:1.45;">{e(it[title_key])}</div>'
+                      f'<div style="font-size:13px;color:{MUTED};line-height:1.45;">{e(it.get("product", ""))}. {e(sub(it))}</div></td>'
+                      f'<td align="right" valign="top" style="padding:9px 0 9px 12px;{border}font-size:13px;white-space:nowrap;'
+                      f'color:{"#a8650a;font-weight:700" if due else MUTED};">{"Due " if due else ""}{nice_date(it["review_by"])}</td></tr>')
+          return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:4px;">{out}</table>'
+      due_r = sum(1 for r in risks if as_date(r["review_by"]) <= today)
+      rk = h2("Risks and parked decisions")
+      if risks:
+          rk += f'<p style="margin:6px 0 0 0;font-size:15px;color:{BODY};"><b style="color:{INK};">Closest to review:</b> {e(risks[0]["risk"])}</p>'
+      for a in auto:
+          rk += f'<p style="margin:6px 0 0 0;font-size:15px;color:#8a5a0a;"><b>Automatic alert:</b> {e(a)}</p>'
+      rk += (f'<div style="font-size:17px;font-weight:700;color:{INK};margin-top:22px;">Risks <span style="font-size:14px;font-weight:400;color:{MUTED};">'
+             f'{len(risks)} tracked, {due_r if due_r else "none"} due</span></div>' + rows_of(risks, "risk", lambda r: f"Plan: {r['mitigation']}"))
+      if parked:
+          rk += (f'<div style="font-size:17px;font-weight:700;color:{INK};margin-top:22px;">Parked on purpose <span style="font-size:14px;font-weight:400;color:{MUTED};">'
+                 f'next review {nice_date(parked[0]["review_by"])}</span></div>' + rows_of(parked, "item", lambda r: f"Back when: {r['revisit_when']}"))
+      if cfg.get("constraints"):
+          rk += f'<p style="margin:16px 0 0 0;font-size:14px;color:{MUTED};">Context: {e(" ".join(cfg["constraints"]))}</p>'
+      parts.append(section(rk))
+
+      contact = os.environ.get("CONTACT", "")
+      mailto = "mailto:" + contact + "?subject=" + urllib.parse.quote(f"Question about the Weekly Product report, {week}")
+      parts.append(section(
+          f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f9fafb;border-radius:10px;"><tr>'
+          f'<td style="padding:16px;font-size:16px;color:{INK};">Questions about any of these products?</td>'
+          f'<td align="right" style="padding:16px;"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="background:{INK};border-radius:8px;">'
+          f'<a href="{e(mailto)}" style="display:inline-block;padding:9px 16px;color:#ffffff;font-size:15px;font-weight:600;text-decoration:none;white-space:nowrap;">Email {e(cfg.get("owner", "the PM"))}</a>'
+          f'</td></tr></table></td></tr></table>'))
+      parts.append(f'<tr><td style="padding:24px 20px 32px 20px;font-size:13px;color:#6b7280;line-height:1.6;">'
+                   f'AI cost this week: about ${cost_ai:.4f} over {calls} call{"s" if calls != 1 else ""}. The summary and "why it matters" are drafted by AI; '
+                   f'every number comes from health checks, GitHub and the events log. {link("Open this run in Kestra", RUN_URL)}</td></tr>')
+
+      page = ('<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+              f'<title>Weekly Product report, {e(week)}</title></head>'
+              '<body style="margin:0;padding:0;background:#eef1f5;color:#1f2937;font-family:\'Segoe UI\',-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif;font-size:16px;line-height:1.65;">'
+              '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef1f5;"><tr><td align="center" style="padding:20px 6px 36px 6px;">'
+              '<table role="presentation" width="620" cellpadding="0" cellspacing="0" style="max-width:620px;width:100%;background:#ffffff;border-radius:10px;overflow:hidden;">'
+              + "".join(parts) + '</table></td></tr></table></body></html>')
+      open("report.html", "w", encoding="utf-8").write(page)
+
+      text = re.sub(r"<[^>]+>", " ", page)
+      text = re.sub(r"\s+", " ", html.unescape(text)).strip()
+      open("report.txt", "w", encoding="utf-8").write(text)
+      first_sentence = summary_text.split(". ")[0].rstrip(".") + "."
+      Kestra.outputs({"subject": f"Weekly Product report, {week}", "ping": f"Weekly Product report is in your inbox. {first_sentence}",
+                      "decisions": len(decisions), "incidents": len(incident_cards)})
+
+  - id: email
+    type: io.kestra.plugin.notifications.mail.MailSend
+    host: smtp.gmail.com
+    port: 465
+    transportStrategy: SMTPS
+    username: "{{ secret('REPORT_SENDER') }}"
+    password: "{{ secret('REPORT_SMTP_PASSWORD') }}"
+    from: "Kestra Product Ops <{{ secret('REPORT_SENDER') }}>"
+    to: "{{ secret('REPORT_TO') }}"
+    subject: "{{ outputs.write.vars.subject }}"
+    htmlTextContent: "{{ read(outputs.write.outputFiles['report.html']) }}"
 
   - id: remember_report
     type: io.kestra.plugin.core.kv.Set
@@ -266,6 +473,16 @@ tasks:
     kvType: STRING
     value: "{{ read(outputs.write.outputFiles['report.txt']) }}"
     overwrite: true
+
+  - id: ping
+    type: io.kestra.plugin.core.http.Request
+    uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+    method: POST
+    headers:
+      Title: Weekly Product report
+      Tags: clipboard
+      Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/weekly_report/{{ execution.id }}"
+    body: "{{ outputs.write.vars.ping }}"
 
 triggers:
   - id: every_monday
