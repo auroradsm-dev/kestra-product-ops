@@ -90,7 +90,8 @@ apps:
 watchers:
   - id: eu_country_list
     app: mypetravel
-    url: https://eur-lex.europa.eu/eli/reg_impl/2026/636/oj
+    # The text only version of the act: no EUR-Lex menus around it (decision 039)
+    url: https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32026R0636
     covers: which countries need a titer test
     rules: [ZA-EU-dog.json]
   - id: eu_labs

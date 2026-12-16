@@ -81,6 +81,12 @@ tasks:
       soup = BeautifulSoup(r.text, "html.parser")
       for tag in soup(["script", "style", "noscript"]):
           tag.decompose()
+      # Site chrome (menus, log in, language pickers, cookie banners) changes on its own and isn't the rule.
+      # Drop it so only the page's content is compared (decision 039).
+      for tag in soup(["header", "nav", "footer", "form", "aside"]):
+          tag.decompose()
+      for tag in soup.select('[role="banner"], [role="navigation"], [role="contentinfo"], [role="search"], [aria-hidden="true"]'):
+          tag.decompose()
       text = " ".join(soup.get_text(" ").split())
       digest = hashlib.sha256(text.encode()).hexdigest()
 

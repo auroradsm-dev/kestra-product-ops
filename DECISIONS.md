@@ -389,3 +389,9 @@ in one morning: the South African department was renamed, and the EU replaced it
 - The health check run stays green when checks fail. Red now means the monitor itself broke, and that still pings me.
 
 **Next:** log in the game how often a release year falls back to Deezer. That measures real player impact, which pinging MusicBrainz can't.
+
+## 039: Change Watch compares the rule, not the website around it
+
+**Decision:** Change Watch now ignores site chrome (menus, log in links, language pickers, banners) on every page it watches. For the EU country list, it reads EUR-Lex's text only version of the regulation instead of the full EUR-Lex page.
+
+**Why:** the EU country list was flagged as changed 6 times in 14 days, and the AI was called 3 times, for a regulation that didn't change. The diffs showed EUR-Lex's own menus ("Log in", "My recent searches", the language list) moving around. False alarms cost money and teach me to ignore the real ones.

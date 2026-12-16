@@ -132,6 +132,7 @@ DECISIONS.md          every decision, in my own words
 * **036:** upgraded to Kestra 2.1, approvals moved to the native Approval task
 * **037:** a Google Drive archive: PRDs as Google Docs, weekly reports as PDFs
 * **038:** alert on incidents, not on every failed run
+* **039:** Change Watch compares the rule, not the website around it
 * **032:** watching the APIs I depend on, in two layers
 * **033:** the product workflows are a kit
 * **034:** the Weekly Product report, and the six designs I threw away
