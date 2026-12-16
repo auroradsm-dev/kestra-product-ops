@@ -1,6 +1,14 @@
 id: health_check
 namespace: aurora.ops
-description: Runs every check in the catalog through check_endpoint, one at a time (decision 009), plus certificate expiry. Goes red if anything is broken, listing what and why (decisions 008, 011).
+description: >-
+  Runs the checks in the catalog through check_endpoint, one at a time (decision 009), plus certificate expiry. Our own checks run hourly, third party ones every 6 hours. Alerts on change, not on every run: one ping when an incident opens, one when it recovers, a reminder after 24 hours (decision 038).
+
+inputs:
+  - id: scope
+    type: SELECT
+    values: [all, own, third_party]
+    defaults: all
+    description: own = our sites and APIs, third_party = the APIs we depend on, all = both (what the AI tool runs).
 
 tasks:
   - id: each_app
@@ -15,6 +23,7 @@ tasks:
         tasks:
           - id: run_check
             type: io.kestra.plugin.core.flow.Subflow
+            runIf: "{{ inputs.scope == 'all' or (inputs.scope == 'third_party' and (fromJson(item.value).third_party ?? false)) or (inputs.scope == 'own' and not (fromJson(item.value).third_party ?? false)) }}"
             namespace: aurora.ops
             flowId: check_endpoint
             wait: true
@@ -26,6 +35,7 @@ tasks:
   # Certificates: Netlify and Cloudflare renew automatically. Under 14 days left means renewal failed.
   - id: check_ssl
     type: io.kestra.plugin.scripts.python.Script
+    runIf: "{{ inputs.scope != 'third_party' }}"
     taskRunner:
       type: io.kestra.plugin.scripts.runner.docker.Docker
       networkMode: kestra-ai_default
@@ -86,10 +96,94 @@ tasks:
       WHERE execution_id = '{{ execution.id }}' AND NOT ok ORDER BY id
     fetchType: FETCH
 
-  - id: alert_if_broken
-    type: io.kestra.plugin.core.execution.Fail
-    condition: "{{ outputs.find_broken.size > 0 }}"
-    errorMessage: "Broken: {% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }} ({{ r.reason }}). {% endfor %}"
+  # Turns this run's results into incidents, so one outage is one alert, not one per run.
+  - id: assess
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install --quiet requests pyyaml "psycopg[binary]"
+    env:
+      RUN_ID: "{{ execution.id }}"
+      EXECUTION_ID: "{{ execution.id }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      NTFY_TOPIC: "{{ secret('NTFY_TOPIC') }}"
+      EXECUTION_URL: "https://ops.geekasong.com/ui/main/executions/aurora.ops/health_check/{{ execution.id }}"
+    inputFiles:
+      catalog.yml: "{{ read('catalog.yml') }}"
+      events.py: "{{ read('lib/events.py') }}"
+    script: |
+      import datetime as dt, os, psycopg, requests, yaml
+      from events import record
+
+      THIRD_PARTY_RUNS = 2       # a supplier must fail this many runs in a row before it's an incident
+      SLOW_RUNS = 2              # a slow (but working) response must repeat before it's an incident
+      REMIND_AFTER = dt.timedelta(hours=24)
+
+      cat = yaml.safe_load(open("catalog.yml", encoding="utf-8"))
+      third = {(a["id"], c["id"]) for a in cat.get("apps", []) for c in a.get("checks", []) if c.get("third_party")}
+      now = dt.datetime.now(dt.timezone.utc)
+
+      with psycopg.connect(host="kestra_postgres", dbname="monitor", user="monitor_app",
+                           password=os.environ["DB_PASSWORD"], connect_timeout=10) as conn:
+          this_run = conn.execute("SELECT app, check_id, ok, reason FROM check_results WHERE execution_id = %s",
+                                  (os.environ["RUN_ID"],)).fetchall()
+          def recent(app, check, n):
+              return conn.execute("SELECT ok, reason FROM check_results WHERE app = %s AND check_id = %s "
+                                  "ORDER BY checked_at DESC LIMIT %s", (app, check, n)).fetchall()
+          # Open incidents: the latest incident event per check is not a 'resolved' one.
+          latest = conn.execute(
+              "SELECT DISTINCT ON (app, subject) app, subject, kind, happened_at FROM events "
+              "WHERE source = 'health' AND kind IN ('incident_opened', 'incident_reminder', 'incident_resolved') "
+              "ORDER BY app, subject, happened_at DESC").fetchall()
+          opened_at = dict(((a, s), t) for a, s, t in conn.execute(
+              "SELECT DISTINCT ON (app, subject) app, subject, happened_at FROM events "
+              "WHERE source = 'health' AND kind = 'incident_opened' ORDER BY app, subject, happened_at DESC").fetchall())
+      open_now = {(a, s): (k, t) for a, s, k, t in latest if k != "incident_resolved"}
+
+      def is_incident(app, check, reason):
+          slow_only = all(p.strip().endswith("ms") and "limit" in p for p in reason.split(";"))
+          need = THIRD_PARTY_RUNS if (app, check) in third else (SLOW_RUNS if slow_only else 1)
+          rows = recent(app, check, need)
+          return len(rows) == need and not any(ok for ok, _ in rows)
+
+      def hours(t):
+          return max(1, round((now - t).total_seconds() / 3600))
+
+      alerts, events = [], []
+      for app, check, ok, reason in this_run:
+          key = (app, check)
+          who = "third party" if key in third else "our side"
+          if ok:
+              if key in open_now:
+                  since = opened_at.get(key, open_now[key][1])
+                  alerts.append((f"Recovered: {app} {check}", f"Back to normal after about {hours(since)} h.", "white_check_mark", "default"))
+                  events.append({"app": app, "source": "health", "kind": "incident_resolved", "subject": check, "detail": f"after about {hours(since)} h"})
+              continue
+          if key in open_now:
+              kind, last_alert = open_now[key]
+              if now - last_alert >= REMIND_AFTER:
+                  since = opened_at.get(key, last_alert)
+                  alerts.append((f"Still broken: {app} {check}", f"{reason}. Broken for about {hours(since)} h ({who}).", "hourglass", "default"))
+                  events.append({"app": app, "source": "health", "kind": "incident_reminder", "subject": check, "detail": reason})
+              continue
+          if is_incident(app, check, reason):
+              alerts.append((f"Broken: {app} {check}", f"{reason} ({who}).", "rotating_light", "high"))
+              events.append({"app": app, "source": "health", "kind": "incident_opened", "subject": check, "detail": reason})
+          else:
+              print(f"Not an incident yet: {app} {check} ({reason}). Waiting to see if it repeats.")
+
+      for title, body, tag, prio in alerts:
+          print(f"ALERT {title}: {body}")
+          try:
+              requests.post(f"https://ntfy.sh/{os.environ['NTFY_TOPIC']}", data=body.encode("utf-8"), timeout=15,
+                            headers={"Title": title, "Tags": tag, "Priority": prio, "Click": os.environ["EXECUTION_URL"]})
+          except Exception as e:
+              print(f"WARNING: ntfy failed: {e}")
+      record(events)
+      print(f"{len(this_run)} results, {len(alerts)} alert(s), {len(open_now)} incident(s) open before this run")
 
 outputs:
   - id: broken
@@ -97,10 +191,20 @@ outputs:
     value: "{% if outputs.find_broken.size == 0 %}Nothing broken{% else %}{% for r in outputs.find_broken.rows %}{{ r.app }} {{ r.check_id }}: {{ r.reason }}. {% endfor %}{% endif %}"
 
 triggers:
-  - id: every_hour
+  # Off the top of the hour on purpose: MusicBrainz may block apps that run at fixed times like :00 (decision 038).
+  - id: own_checks_hourly
     type: io.kestra.plugin.core.trigger.Schedule
-    cron: "@hourly"
+    cron: "7 * * * *"
     timezone: Europe/Paris
+    inputs:
+      scope: own
+
+  - id: third_party_every_6h
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "23 */6 * * *"
+    timezone: Europe/Paris
+    inputs:
+      scope: third_party
 
   - id: as_ai_tool
     type: io.kestra.plugin.core.trigger.McpToolTrigger

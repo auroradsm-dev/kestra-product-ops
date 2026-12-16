@@ -371,3 +371,21 @@ in one morning: the South African department was renamed, and the EU replaced it
 - Google now needs a homepage and a privacy policy before an app can leave test mode, even for one user. Both live on GitHub Pages from this repo.
 - If saving to Drive fails, the PR still opens and the email still goes. Drive holds copies, it must never block anything.
 - One small Drive helper (catalog/lib/gdrive.py) is shared by both flows.
+
+## 038: Alert on incidents, not on every failed run
+
+**Decision:** the health check now alerts when something changes, not every time a run fails. One ping when an incident opens, one when it recovers, and a reminder if it's still broken after 24 hours. Our own checks run hourly at :07. Third party APIs run every 6 hours at :23.
+
+**Why:**
+- In two weeks I got about 150 alerts. 156 of 166 red runs were one check: MusicBrainz returning 503.
+- MusicBrainz says apps that run at fixed times like the top of the hour may be blocked, and asks for about one request per second per IP. My monitor ran at exactly :00, every hour, from a data centre IP. The game itself, which calls MusicBrainz from Cloudflare at random times, kept working.
+- Alerts I learn to ignore are worse than no alerts.
+
+**Rules:**
+- Our side down (wrong status, missing text, no response): incident straight away.
+- Our side slow but working: incident only if it's slow twice in a row.
+- Third party failing: incident only after 2 runs in a row (6 hours), labelled third party.
+- Every result is still stored, so the Monday report still shows every blip.
+- The health check run stays green when checks fail. Red now means the monitor itself broke, and that still pings me.
+
+**Next:** log in the game how often a release year falls back to Deezer. That measures real player impact, which pinging MusicBrainz can't.

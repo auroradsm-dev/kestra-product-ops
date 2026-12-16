@@ -12,7 +12,7 @@ I make the decisions. AI helps me build and learn. Every decision, with the opti
 
 **Ops**
 
-* **Checks my apps every hour.** Pages, an API that must refuse strangers, realtime game rooms, response times, certificate expiry and a database heartbeat.
+* **Checks my apps every hour, and the third party APIs they depend on every 6 hours.** Pages, an API that must refuse strangers, realtime game rooms, response times, certificate expiry and a database heartbeat. One alert when an incident opens and one when it recovers, not one per run.
 * **Checks the APIs my apps depend on.** It calls each one the way the app does and checks the field the app needs is still there. Some suppliers have no changelog, so this is the only warning I'd get.
 * **Sends one alert per run, with the reason.** Not "flow failed", but "site: expected text not found".
 * **Watches official rules and API docs (Change Watch).** When a page changes, I get the exact sentences that changed. AI checks whether my app's rules are now wrong and proposes the edit, quoting the page. Code checks the quote, the value and the scope. I approve or reject it with Kestra's Approval task, a pull request opens, and I merge it myself.
@@ -131,6 +131,7 @@ DECISIONS.md          every decision, in my own words
 * **027, 030 and 031:** the AI must quote, a human approves, and the approval caught a real mistake on day one
 * **036:** upgraded to Kestra 2.1, approvals moved to the native Approval task
 * **037:** a Google Drive archive: PRDs as Google Docs, weekly reports as PDFs
+* **038:** alert on incidents, not on every failed run
 * **032:** watching the APIs I depend on, in two layers
 * **033:** the product workflows are a kit
 * **034:** the Weekly Product report, and the six designs I threw away
