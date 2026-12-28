@@ -1,0 +1,190 @@
+id: product-feedback-triage-to-jira
+namespace: company.product
+description: |
+  Triage customer feedback into Jira with AI. Each ticket is labelled bug, feature request,
+  question or noise, checked against the customer's own words, then filed as a Bug or Story,
+  or added as a comment to the open ticket it duplicates.
+
+inputs:
+  - id: text
+    type: STRING
+    description: The customer's feedback or support ticket, as they wrote it. Used when you run the flow by hand.
+    defaults: "We tried to play at my birthday party. The second phone entered the room code and just stayed on 'connecting' forever."
+
+variables:
+  jira_base_url: https://your-domain.atlassian.net
+  jira_project: PROD
+  bug_type_id: "10004"
+  story_type_id: "10005"
+
+triggers:
+  - id: feedback_form
+    type: io.kestra.plugin.core.trigger.Webhook
+    description: "Your feedback form, help desk or chat tool posts a JSON body with a text field here."
+    key: "{{ secret('FEEDBACK_WEBHOOK_KEY') }}"
+
+tasks:
+  - id: ticket
+    type: io.kestra.plugin.core.output.OutputValues
+    description: The ticket text, from the webhook body or the manual input.
+    values:
+      text: "{{ trigger.body.text ?? inputs.text }}"
+
+  - id: open_tickets
+    type: io.kestra.plugin.jira.issues.Get
+    description: Open triage tickets, so the AI can spot duplicates.
+    baseUrl: "{{ vars.jira_base_url }}"
+    username: "{{ secret('JIRA_EMAIL') }}"
+    password: "{{ secret('JIRA_API_TOKEN') }}"
+    fetchType: FETCH
+    maxResults: 100
+    fields: [summary, labels]
+    jql: "project = {{ vars.jira_project }} AND statusCategory != Done AND labels = triage ORDER BY created DESC"
+
+  - id: classify
+    type: io.kestra.plugin.ai.completion.ChatCompletion
+    description: Structured JSON output. Note there is no field called "type", which clashes with the schema keyword.
+    provider:
+      type: io.kestra.plugin.ai.provider.GoogleGemini
+      apiKey: "{{ secret('GEMINI_API_KEY') }}"
+      modelName: gemini-3.5-flash-lite
+    configuration:
+      responseFormat:
+        type: JSON
+        jsonSchema:
+          type: object
+          properties:
+            category:
+              type: string
+              enum: [bug, feature_request, question, noise]
+            severity:
+              type: string
+              enum: [high, medium, low]
+            summary:
+              type: string
+            quote:
+              type: string
+            theme:
+              type: string
+            duplicate_of:
+              type: string
+          required: [category, severity, summary, quote, theme, duplicate_of]
+    messages:
+      - type: SYSTEM
+        content: |
+          You triage customer tickets for a product team.
+          category: bug (something is broken or wrong), feature_request (asks for something new),
+          question (asks how something works), noise (spam, tests, nothing to act on).
+          severity: high if customers can't use the product, medium if a feature is wrong, low otherwise.
+          summary: at most 12 words, written like a Jira ticket title.
+          quote: copy the sentence from the ticket that justifies the category, word for word.
+          theme: for feature_request only, 1 to 3 lowercase words joined by hyphens naming the underlying need,
+          reused across similar requests. For other categories, the word none.
+          duplicate_of: the key of an open ticket below that is clearly the same problem or request, otherwise empty.
+          Open tickets:
+          {% for r in (outputs.open_tickets.rows ?? []) %}- {{ r.key ?? r.id }}: {{ r.fields.summary }}
+          {% else %}(none)
+          {% endfor %}
+      - type: USER
+        content: "Ticket: {{ outputs.ticket.values.text }}"
+
+  - id: file_it
+    type: io.kestra.plugin.core.flow.If
+    description: No quote, no ticket. Only bugs and feature requests whose quote really appears in the ticket reach Jira.
+    condition: >-
+      {{ (outputs.classify.jsonOutput.category == 'bug' or outputs.classify.jsonOutput.category == 'feature_request')
+      and ((outputs.ticket.values.text | lower) contains (outputs.classify.jsonOutput.quote | lower | trim)) }}
+    then:
+      - id: new_or_duplicate
+        type: io.kestra.plugin.core.flow.If
+        condition: "{{ outputs.classify.jsonOutput.duplicate_of | trim != '' }}"
+        then:
+          - id: add_to_existing
+            type: io.kestra.plugin.jira.issues.CreateComment
+            description: One problem stays one ticket, with every customer who hit it.
+            baseUrl: "{{ vars.jira_base_url }}"
+            username: "{{ secret('JIRA_EMAIL') }}"
+            password: "{{ secret('JIRA_API_TOKEN') }}"
+            issueIdOrKey: "{{ outputs.classify.jsonOutput.duplicate_of | trim }}"
+            body: "Another customer reported this: {{ outputs.ticket.values.text }}"
+        else:
+          - id: create_ticket
+            type: io.kestra.plugin.jira.issues.Create
+            baseUrl: "{{ vars.jira_base_url }}"
+            username: "{{ secret('JIRA_EMAIL') }}"
+            password: "{{ secret('JIRA_API_TOKEN') }}"
+            projectKey: "{{ vars.jira_project }}"
+            issueTypeId: "{{ outputs.classify.jsonOutput.category == 'bug' ? vars.bug_type_id : vars.story_type_id }}"
+            summary: "{{ outputs.classify.jsonOutput.summary }}"
+            description: |
+              Customer's words: {{ outputs.ticket.values.text }}
+
+              Why it's a {{ outputs.classify.jsonOutput.category | replace({'_': ' '}) }}: "{{ outputs.classify.jsonOutput.quote }}"
+            labels:
+              - triage
+              - "{{ outputs.classify.jsonOutput.category }}"
+              - "{{ outputs.classify.jsonOutput.category == 'bug' ? 'severity-' ~ outputs.classify.jsonOutput.severity : 'theme-' ~ outputs.classify.jsonOutput.theme }}"
+    else:
+      - id: not_filed
+        type: io.kestra.plugin.core.log.Log
+        message: "Not filed in Jira ({{ outputs.classify.jsonOutput.category }}): {{ outputs.classify.jsonOutput.summary }}"
+
+extend:
+  title: Triage Customer Feedback into Jira with AI
+  metaTitle: AI Customer Feedback Triage into Jira with Gemini in Kestra
+  shortDescription: Label customer feedback as bug, feature request, question or noise with Gemini, verify the label against the customer's words, and file it in Jira without duplicates.
+  metaDescription: Classify customer feedback with Gemini, check the AI quoted the customer, then create Jira bugs and stories or comment on duplicates.
+  description: |
+    Turn a stream of customer feedback into a clean Jira backlog. Each ticket that arrives by webhook is labelled by Google Gemini as a bug, a feature request, a question or noise, with a quote from the customer that justifies the label. Kestra checks that quote really appears in the ticket before anything is filed. Bugs and feature requests become Jira tickets, and a report of something already open becomes a comment on that ticket instead of a duplicate.
+
+    ## How it works
+    1. The `feedback_form` trigger (`io.kestra.plugin.core.trigger.Webhook`) receives `{"text": "..."}` from your form, help desk or chat tool, secured by `FEEDBACK_WEBHOOK_KEY`, or you run it by hand.
+    2. The `open_tickets` task (`io.kestra.plugin.jira.issues.Get`) runs a JQL search for open tickets labelled `triage`.
+    3. The `classify` task (`io.kestra.plugin.ai.completion.ChatCompletion`) asks `gemini-3.5-flash-lite` for structured JSON: category, severity, a ticket title, a quote, a theme for feature requests, and the key of any duplicate among the open tickets.
+    4. The `file_it` task (`io.kestra.plugin.core.flow.If`) only continues for bugs and feature requests whose quote is found in the ticket.
+    5. A duplicate becomes a comment (`io.kestra.plugin.jira.issues.CreateComment`). Anything new becomes a Bug or Story (`io.kestra.plugin.jira.issues.Create`), labelled with its category and its severity or theme.
+
+    ## What you get
+    - A backlog where every ticket carries the customer's own words
+    - Duplicates added to one ticket, so you can see how many customers hit the same problem
+    - Feature requests grouped by `theme-` labels, ready to count before you write a PRD
+    - No questions or spam in Jira
+
+    ## Who it's for
+    Product managers, founders and support leads who triage feedback by hand.
+
+    ## Why orchestrate this with Kestra
+    The AI step, the check on its answer and the Jira calls are separate, visible tasks, so every run shows what the model said and why a ticket was or wasn't filed.
+
+    ## Prerequisites
+    - A Jira Cloud project with Bug and Story work types, and their IDs
+    - A Gemini API key
+
+    ### Secrets
+    - `GEMINI_API_KEY`: Google AI Studio key for Gemini
+    - `JIRA_EMAIL`: the Jira account email
+    - `JIRA_API_TOKEN`: an Atlassian API token for that account
+    - `FEEDBACK_WEBHOOK_KEY`: a long random string that protects the webhook
+
+    ## Quick start
+    1. Set `jira_base_url`, `jira_project`, `bug_type_id` and `story_type_id` in `variables`.
+    2. Add the secrets.
+    3. Execute the flow with the default `text` and check the new Bug in Jira.
+    4. Point your feedback form at the webhook URL.
+
+    ## How to extend
+    - Strip emails and phone numbers before the AI step
+    - Count tickets per `theme-` label and start a PRD flow behind an Approval task when a theme reaches a threshold
+    - Send high severity bugs to Slack or your phone
+
+    ## Links
+    - [Jira plugin](https://kestra.io/plugins/plugin-jira)
+    - [AI plugin](https://kestra.io/plugins/plugin-ai)
+    - [Webhook trigger](https://kestra.io/docs/workflow-components/triggers/webhook-trigger)
+  tags:
+    - AI
+  subTags:
+    - Classification & Moderation
+    - Agents & Structured Output
+  ee: false
+  demo: false

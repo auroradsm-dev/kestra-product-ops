@@ -14,14 +14,15 @@ I make the decisions. AI helps me build and learn. Every decision, with the opti
 
 * **Checks my apps every hour, and the third party APIs they depend on every 6 hours.** Pages, an API that must refuse strangers, realtime game rooms, response times, certificate expiry and a database heartbeat. One alert when an incident opens and one when it recovers, not one per run.
 * **Checks the APIs my apps depend on.** It calls each one the way the app does and checks the field the app needs is still there. Some suppliers have no changelog, so this is the only warning I'd get.
-* **Sends one alert per run, with the reason.** Not "flow failed", but "site: expected text not found".
+* **Sends one alert per incident, with the reason.** Not "flow failed", but "site: expected text not found". The incident also opens a Jira bug, labelled our side or third party, and the same check breaking 3 times in 14 days opens a technical debt task.
 * **Watches official rules and API docs (Change Watch).** When a page changes, I get the exact sentences that changed. AI checks whether my app's rules are now wrong and proposes the edit, quoting the page. Code checks the quote, the value and the scope. I approve or reject it with Kestra's Approval task, a pull request opens, and I merge it myself.
 
 **Product**
 
 * **Market Watch, weekly.** Competitor pages and App Store listings, compared with last week. Each real change is labelled (pricing, feature, positioning, hiring), with one line on what it means for my product and a quote to prove it.
 * **PRD Evidence Pack, on demand.** I give it a feature and a one line problem. It gathers the evidence it already has, drafts the problem, two or three options, success measures and open questions, and emails me the draft. Every line cites a source. I pick the option and write why, and the PRD opens as a pull request in the product's repo, with a readable copy published as a Google Doc. The Monday report lists every PRD and its status. See the first ones for [one app](https://github.com/auroradsm-dev/mypettravel/tree/main/docs/prd) and [the other](https://github.com/auroradsm-dev/geekasong/tree/main/docs/prd).
-* **Weekly Product report, every Monday.** One email: what needs my decision (with approve buttons), health with incident impact, a Now, Next, Later roadmap board from GitHub issues, competitor moves, every PRD and its status, risks and parked decisions, and what the AI cost me. Each one is also saved as a PDF in Google Drive.
+* **Ticket triage into Jira.** Customer feedback, support tickets and Voice of the Customer notes go in. AI labels each one (bug, feature request, question, noise) with a quote from the customer, code checks the quote, and Jira gets a Bug or a Story, or a comment on the open ticket it duplicates. Feature requests are grouped into themes. When a theme reaches 3 requests, I get an email with every customer's words and decide: start a PRD, or not now with a reason.
+* **Weekly Product report, every Monday.** One email: what needs my decision (with approve buttons), health with incident impact, a Now, Next, Later roadmap board from GitHub issues, competitor moves, triage (new bugs, themes close to a PRD, technical debt), every PRD and its status, risks and parked decisions, and what the AI cost me. Each one is also saved as a PDF in Google Drive.
 
 **Plumbing**
 
@@ -49,8 +50,14 @@ flowchart LR
 
     subgraph product["Product"]
         MW["market_watch<br/>weekly"] --> DB
+        T["triage_ticket<br/>AI labels, code checks"] --> JI["Jira<br/>bug, story or comment"]
+        T -->|theme hits 3| TP["theme_to_prd<br/>I approve"] --> PE["prd_evidence_pack<br/>I pick an option"]
         R["weekly_report<br/>Monday"]
     end
+
+    FB["Feedback, support,<br/>Voice of the Customer"] --> T
+    H -->|incident| JI
+    T --> DB
 
     W --> DB
     AP --> DB
@@ -62,7 +69,7 @@ flowchart LR
 
 **Config drives everything.** [`catalog/catalog.yml`](catalog/catalog.yml) lists each app, its checks and the pages Change Watch follows. [`catalog/pm.yml`](catalog/pm.yml) holds everything product: competitors, risks, parked decisions, what the report covers. The flows contain no product names.
 
-**No quote, no change.** Change Watch and Market Watch both make the AI quote the page, and Python checks the quote is really there before anything reaches me. A Finland page can only edit the Finland rules file, never the one shared by every country. That rule exists because the AI did exactly that in testing, and I caught it at approval ([031](DECISIONS.md)).
+**No quote, no change.** Change Watch, Market Watch and ticket triage all make the AI quote its source, and Python checks the quote is really there before anything reaches me or Jira. A Finland page can only edit the Finland rules file, never the one shared by every country. That rule exists because the AI did exactly that in testing, and I caught it at approval ([031](DECISIONS.md)).
 
 **Two clicks before anything reaches users.** I approve in Kestra, then I merge on GitHub. Approvals use the native Approval task from Kestra 2.1: a real approve or reject, a reason required when I say no, and separate tasks for each outcome. No more pausing and typing "none" ([036](DECISIONS.md)).
 
@@ -78,7 +85,8 @@ The product workflows are a kit. You change config, not flows.
 4. **Describe your apps.** Edit [`catalog/catalog.yml`](catalog/catalog.yml) with your health checks. Mark API checks for services you don't own with `third_party: true`.
 5. **Add your secrets:** `GEMINI_API_KEY`, `NTFY_TOPIC`, `MONITOR_DB_PASSWORD`, plus `REPORT_SENDER`, `REPORT_SMTP_PASSWORD`, `REPORT_TO` and `REPORT_CONTACT` for the email. `GITHUB_PR_TOKEN` and `HEALTHCHECKS_URL` are optional.
 6. **Label your GitHub issues** `now`, `next` and `later`. That's your roadmap board.
-7. **Adapt the PRD template** in [`catalog/templates/prd.md`](catalog/templates/prd.md) to your company's format. PRDs open in each product's repo under `docs/prd`, or wherever `prd_path` says. Set `prd.publish: google_drive` to also publish them as Google Docs, or `none` to skip it.
+7. **Connect Jira for triage.** Create a free Jira Cloud site, add `JIRA_USER` and `JIRA_API_TOKEN` as secrets, and fill in the `triage` section of `pm.yml`: your site, project key and the IDs of your Bug, Story and Task work types. Run `triage_samples` to see it work on the sample tickets in [`catalog/triage/`](catalog/triage/). Two Jira gotchas: use a Kanban board (or turn sprints off), and check each work type's workflow starts in To Do, not Done.
+8. **Adapt the PRD template** in [`catalog/templates/prd.md`](catalog/templates/prd.md) to your company's format. PRDs open in each product's repo under `docs/prd`, or wherever `prd_path` says. Set `prd.publish: google_drive` to also publish them as Google Docs, or `none` to skip it.
 
 Tips from building it:
 
@@ -110,8 +118,10 @@ Every push runs [two jobs](.github/workflows/validate-flows.yml):
 
 ```
 catalog/              apps, checks and watched pages (catalog.yml), product config (pm.yml)
-catalog/lib/          shared Python, like the events logger
-flows/ops/            health, Change Watch, Market Watch, the weekly report
+catalog/lib/          shared Python: the events logger, Google Drive and Jira helpers
+catalog/triage/       sample tickets for the triage demo (test data, not real customers)
+blueprints/           a single flow version of triage, in Kestra's community Blueprint format
+flows/ops/            health, Change Watch, Market Watch, ticket triage, PRDs, the weekly report
 flows/alerts/         alerting, in its own namespace
 flows/deploy/         the GitHub sync
 db/                   the results database and migrations
@@ -147,12 +157,13 @@ DECISIONS.md          every decision, in my own words
 * **Checking the AI's facts isn't enough.** It quoted the right sentence and edited the wrong file. Now code checks what it's allowed to touch, too.
 * **Test from where the code runs.** Official sites that load on my laptop blocked my server.
 * **Don't guess model names.** The AI models I picked from memory were retired or overloaded. The provider's deprecation page had the answer.
+* **Don't name an AI schema field `type`.** It clashes with the JSON schema keyword and Gemini rejects the whole request.
 * **Read the logs before guessing.** My first CI failure was explained on line 39 of the log.
 * **Hand edits in two places drift.** My monitor's first real catch was my own typo in the copy inside Kestra. Now GitHub is the only source.
 * **A report is a tool, not a newsletter.** Every section has to lead to a decision, or it goes.
 
 ## What's next
 
-1. **A first contribution to the Kestra docs**, from something I found while building this
+1. **A community Blueprint for Kestra:** ticket triage into Jira, as a single flow anyone can import
 2. **Change Watch for any repo:** move the last hardcoded pieces into the catalog
-3. **Later:** release pipeline, incident triage, and Voice of the Customer once there are users
+3. **Later:** a release pipeline, and real Voice of the Customer once there are users

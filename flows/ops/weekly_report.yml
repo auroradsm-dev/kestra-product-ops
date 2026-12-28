@@ -1,6 +1,6 @@
 id: weekly_report
 namespace: aurora.ops
-description: PM toolkit. Weekly Product report for every product in pm.yml, sent as an HTML email. Summary, at a glance, decisions, health with incident impact, roadmap board, market and rules, risks and parked decisions.
+description: PM toolkit. Weekly Product report for every product in pm.yml, sent as an HTML email. Summary, at a glance, decisions, health with incident impact, roadmap board, market and rules, triage, PRDs, risks and parked decisions.
 
 tasks:
   - id: write
@@ -103,6 +103,13 @@ tasks:
               "AND coalesce(subject, '') NOT LIKE 'test\\_%%' ORDER BY kind, app, subject, happened_at DESC"):
           r = prd_rows.setdefault((app, subject), {"app": app, "feature": subject})
           r.update({"pr_opened": {"pr": url, "at": at}, "prd_published": {"doc": url}, "prd_decided": {"option": detail}}[kind])
+      # Triage themes, all time: how many customers asked, and what I decided.
+      theme_rows = q("SELECT app, replace(subject, '-', ' ') AS theme, count(*), (array_agg(url ORDER BY happened_at DESC))[1] "
+                     "FROM events WHERE source = 'triage' AND kind = 'ticket_feature_request' AND coalesce(subject, '') <> '' "
+                     "GROUP BY app, theme ORDER BY count(*) DESC, theme")
+      theme_state = {(a, t): k for a, t, k in q(
+          "SELECT DISTINCT ON (app, subject) app, subject, kind FROM events WHERE source = 'triage' "
+          "AND kind IN ('awaiting_approval', 'approved', 'rejected') ORDER BY app, subject, happened_at DESC")}
       conn.close()
 
       third_party = {(a["id"], c["id"]) for a in catalog.get("apps", []) for c in a.get("checks", []) if c.get("third_party")}
@@ -425,6 +432,55 @@ tasks:
                       f'<td align="right" valign="top" style="padding:9px 0 9px 12px;{border}font-size:13px;white-space:nowrap;'
                       f'color:{"#a8650a;font-weight:700" if due else MUTED};">{"Due " if due else ""}{nice_date(it["review_by"])}</td></tr>')
           return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:4px;">{out}</table>'
+      # ---------------- triage ----------------
+      tri_cfg = cfg.get("triage") or {}
+      week_tickets = [ev for ev in events if ev[2] == "triage" and ev[3].startswith("ticket_")]
+      incident_bugs = [ev for ev in events if ev[2] == "health" and ev[3] == "incident_opened" and ev[6]]
+      debt = [ev for ev in events if ev[2] == "health" and ev[3] == "tech_debt_ticket"]
+      if tri_cfg and (week_tickets or theme_rows or incident_bugs or debt):
+          def row(title, sub, right, colour, last):
+              border = "" if last else "border-bottom:1px solid #eceff3;"
+              return (f'<tr><td style="padding:9px 0;{border}"><div style="font-size:15px;color:{INK};line-height:1.45;">{title}</div>'
+                      f'<div style="font-size:13px;color:{MUTED};line-height:1.45;">{sub}</div></td>'
+                      f'<td align="right" valign="top" style="padding:9px 0 9px 12px;{border}font-size:13px;font-weight:700;'
+                      f'white-space:nowrap;color:{colour};">{right}</td></tr>')
+          def table(rows):
+              return f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:4px;">{"".join(rows)}</table>'
+          name = lambda app: (by_id.get(app) or {"name": app or "Unknown"})["name"]
+          kinds = [ev[3][len("ticket_"):] for ev in week_tickets]
+          bits = [f"{kinds.count(k)} {one if kinds.count(k) == 1 else many}" for k, one, many in (
+              ("bug", "bug", "bugs"), ("feature_request", "feature request", "feature requests"),
+              ("question", "question", "questions"), ("noise", "noise", "noise"))]
+          tr = h2("Triage")
+          ni = len(incident_bugs)
+          also = f", and {ni} incident{'s' if ni != 1 else ''} filed as Jira bugs" if ni else ""
+          tr += f'<p style="margin:6px 0 0 0;font-size:15px;color:{BODY};">This week: {e(", ".join(bits))} from customers{e(also)}.</p>'
+          bugs = [ev for ev in week_tickets if ev[3] == "ticket_bug"] + incident_bugs + debt
+          if bugs:
+              rows = []
+              for i, ev in enumerate(bugs):
+                  if ev[2] == "triage":
+                      title, sub, tag, col = e((ev[5] or "")[:140]), f"{e(name(ev[1]))}. Customer report. {link('Jira', ev[6])}", "Bug", "#b42318"
+                  elif ev[3] == "incident_opened":
+                      title, sub, tag, col = e(f"{ev[4]}: {(ev[5] or '')[:110]}"), f"{e(name(ev[1]))}. From the health check. {link('Jira', ev[6])}", "Incident", "#b42318"
+                  else:
+                      title, sub, tag, col = e(f"{ev[4]} keeps breaking"), f"{e(name(ev[1]))}. Recurring incidents. {link('Jira', ev[6])}", "Tech debt", "#a8650a"
+                  rows.append(row(title, sub, tag, col, i == len(bugs) - 1))
+              tr += f'<div style="font-size:15px;font-weight:700;color:{INK};margin-top:16px;">New bugs</div>' + table(rows)
+          if theme_rows:
+              need = int(tri_cfg.get("theme_threshold", 3))
+              rows = []
+              shown = theme_rows[:6]
+              for i, (app, theme, n, url) in enumerate(shown):
+                  state = theme_state.get((app, theme))
+                  right, col = {"awaiting_approval": ("Your decision", "#a8650a"), "approved": ("PRD started", "#15803d"),
+                                "rejected": ("Not now", MUTED)}.get(state, (f"{n} of {need}" if n < need else "Ready", MUTED if n < need else "#a8650a"))
+                  rows.append(row(e(theme.capitalize()), f"{e(name(app))}. {n} customer{'s' if n != 1 else ''} asked. {link('Jira', url)}",
+                                  right, col, i == len(shown) - 1))
+              tr += (f'<div style="font-size:15px;font-weight:700;color:{INK};margin-top:16px;">Feature themes</div>'
+                     f'<div style="font-size:13px;color:{MUTED};">At {need} requests, I decide whether a theme gets a PRD.</div>' + table(rows))
+          parts.append(section(tr))
+
       # ---------------- PRD index ----------------
       prds = sorted((r for r in prd_rows.values() if r.get("pr")), key=lambda r: r["at"], reverse=True)
       for r in prds:
