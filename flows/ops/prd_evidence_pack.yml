@@ -162,12 +162,21 @@ tasks:
           "- Say plainly when evidence is missing, for example no customer data. Never invent users, numbers or quotes.\n"
           "- Plain sentences, no hype, no adjectives you can't back with a source.\n"
           "- Give 2 or 3 genuinely different options with honest pros and cons. Do not pick one.\n"
-          "- Success measures must fit the product's stage given the constraints.\n\n"
+          "- Success measures must fit the product's stage given the constraints.\n"
+          "- Who it affects and the persona come only from the sources. With no customer source, say the persona is an assumption.\n"
+          "- Requirements must hold whichever option is chosen. Don't invent numbers for non functional targets: write 'target to agree' unless a source gives one.\n"
+          "- Suggested data: the events and metrics to track so the success measures can be checked, and the baseline to record before launch.\n\n"
           'Reply only with JSON: {"problem": "3 to 5 sentences", '
           '"evidence": [{"text": "...", "sources": ["E1"], "quote": "optional"}], '
           '"context": [{"text": "...", "sources": ["E2"]}], '
           '"options": [{"id": "A", "title": "...", "what": "...", "pros": "...", "cons": "...", "sources": ["E3"]}], '
-          '"success_measures": ["..."], "open_questions": ["..."]}\n\n'
+          '"success_measures": ["..."], "open_questions": ["..."], '
+          '"why_now": {"text": "...", "sources": ["E1"]}, '
+          '"who": [{"text": "who is affected and how", "sources": ["E1"]}], '
+          '"persona": {"name": "short label", "description": "2 or 3 sentences", "sources": ["E1"]}, '
+          '"functional_requirements": [{"text": "...", "priority": "must, should or could"}], '
+          '"non_functional_requirements": [{"text": "...", "category": "performance, reliability, security, privacy, accessibility or compliance"}], '
+          '"data": [{"text": "event or metric to track", "why": "..."}]}\n\n'
           f"SOURCES:\n{listing}"
       )
       resp, model = None, None
@@ -211,6 +220,23 @@ tasks:
       draft["evidence"] = [x for x in (keep(i) for i in draft.get("evidence", [])) if x]
       draft["context"] = [x for x in (keep(i) for i in draft.get("context", [])) if x]
       draft["options"] = [x for x in (keep(i, need_source=False) for i in draft.get("options", [])) if x][:3]
+      draft["who"] = [x for x in (keep(i) for i in draft.get("who", [])) if x]
+      wn = draft.get("why_now") if isinstance(draft.get("why_now"), dict) else None
+      draft["why_now"] = keep(wn) if wn and wn.get("text") else None
+      pe = draft.get("persona") if isinstance(draft.get("persona"), dict) else None
+      draft["persona"] = keep(pe) if pe and pe.get("description") else None
+      # Requirements are proposals for any option, so they need no source, but they get stable ids and valid labels.
+      frs = [r for r in draft.get("functional_requirements", []) if isinstance(r, dict) and r.get("text")][:10]
+      for n, r in enumerate(frs, 1):
+          r["id"], r["priority"] = f"FR{n}", (r.get("priority") or "should").split()[0].strip(",").lower()
+          if r["priority"] not in ("must", "should", "could"):
+              r["priority"] = "should"
+      draft["functional_requirements"] = frs
+      nfrs = [r for r in draft.get("non_functional_requirements", []) if isinstance(r, dict) and r.get("text")][:8]
+      for n, r in enumerate(nfrs, 1):
+          r["id"], r["category"] = f"NFR{n}", (r.get("category") or "quality").split()[0].strip(",").lower()
+      draft["non_functional_requirements"] = nfrs
+      draft["data"] = [d for d in draft.get("data", []) if isinstance(d, dict) and d.get("text")][:8]
       for n, o in enumerate(draft["options"]):
           o["id"] = "ABC"[n]
       draft["dropped"] = dropped
@@ -243,7 +269,21 @@ tasks:
                    f'<p style="margin:8px 0 0 0;font-size:15px;color:{BODY};"><b style="color:#166b45;">For:</b> {e(o.get("pros", ""))}</p>'
                    f'<p style="margin:4px 0 0 0;font-size:15px;color:{BODY};"><b style="color:#8a5a0a;">Against:</b> {e(o.get("cons", ""))} {cites(o.get("sources"))}</p>'
                    '</td></tr></table>')
-      used = sorted({x for part in ("evidence", "context", "options") for i in draft.get(part, []) for x in i.get("sources", [])}, key=lambda x: int(x[1:]))
+      used = sorted({x for part in ("evidence", "context", "options", "who") for i in draft.get(part, []) for x in i.get("sources", [])}
+                    | {x for k in ("why_now", "persona") for x in ((draft.get(k) or {}).get("sources") or [])}, key=lambda x: int(x[1:]))
+      def ul(items):
+          return f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">{items}</ul>'
+      def badge(label, bg, fg):
+          return f'<span style="display:inline-block;background:{bg};color:{fg};border-radius:5px;padding:0 7px;font-size:12px;font-weight:700;margin-right:6px;">{e(label)}</span>'
+      pcol = {"must": ("#fde8e8", "#9b1c1c"), "should": ("#fdf3e1", "#8a5a0a"), "could": ("#eef1f6", "#374151")}
+      fr_html = "".join(f'<li style="margin:0 0 8px 0;list-style:none;">{badge(r["id"] + " " + r["priority"], *pcol[r["priority"]])}{e(r["text"])}</li>'
+                        for r in draft["functional_requirements"])
+      nfr_html = "".join(f'<li style="margin:0 0 8px 0;list-style:none;">{badge(r["id"] + " " + r["category"], "#efeaff", "#3b1ea8")}{e(r["text"])}</li>'
+                         for r in draft["non_functional_requirements"])
+      persona = draft.get("persona")
+      persona_html = (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:12px;background:#f1faf6;border-radius:10px;"><tr><td style="padding:16px;">'
+                      f'<div style="font-size:17px;font-weight:700;color:{INK};">{e(persona.get("name", "Persona"))}</div>'
+                      f'<p style="margin:6px 0 0 0;font-size:15px;color:{BODY};">{e(persona["description"])} {cites(persona.get("sources"))}</p></td></tr></table>') if persona else ""
       srcs = "".join(f'<li style="margin:0 0 6px 0;"><b>{e(x)}</b> {e(ids[x]["label"])}: {e(ids[x]["text"][:160])}'
                      + (f' <a href="{e(ids[x]["url"])}" style="color:{LINK};">link</a>' if ids[x].get("url") else "") + "</li>" for x in used)
       run = os.environ["RUN_URL"]
@@ -254,17 +294,22 @@ tasks:
               f'<tr><td style="padding:32px 20px 0 20px;"><div style="font-size:14px;color:{MUTED};">PRD draft for {e(prod["name"])}, waiting for your decision</div>'
               f'<div style="font-size:26px;font-weight:700;line-height:1.25;color:{INK};margin-top:4px;">{e(feature)}</div>'
               f'<p style="margin:16px 0 0 0;font-size:17px;color:{INK};">{e(draft.get("problem", ""))}</p></td></tr>'
+        + (sec("Why now", f'<p style="margin:8px 0 0 0;font-size:15px;color:{BODY};">{e(draft["why_now"]["text"])} {cites(draft["why_now"].get("sources"))}</p>') if draft.get("why_now") else "")
+        + (sec("Who it affects", ul(lines(draft["who"])) + persona_html) if draft["who"] or persona else "")
               + sec("Evidence", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">{lines(draft["evidence"])}</ul>'
                     + (f'<p style="margin:8px 0 0 0;font-size:13px;color:{MUTED};">{dropped} AI line(s) dropped: no valid source or quote.</p>' if dropped else ""))
               + sec("Options", opts)
-              + sec("Suggested success measures", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">' + "".join(f"<li>{e(m)}</li>" for m in draft.get("success_measures", [])) + "</ul>")
-              + sec("Context", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">{lines(draft["context"])}</ul>')
+              + (sec("Requirements, for any option", (f'<div style="font-size:15px;font-weight:700;color:{INK};margin-top:12px;">Functional</div>{ul(fr_html)}' if fr_html else "")
+              + (f'<div style="font-size:15px;font-weight:700;color:{INK};margin-top:12px;">Non functional</div>{ul(nfr_html)}' if nfr_html else "")) if fr_html or nfr_html else "")
+        + sec("Suggested success measures", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">' + "".join(f"<li>{e(m)}</li>" for m in draft.get("success_measures", [])) + "</ul>")
+              + (sec("Suggested data and tracking", ul("".join(f'<li style="margin:0 0 8px 0;"><b>{e(d["text"])}</b>' + (f'. {e(d["why"])}' if d.get("why") else "") + "</li>" for d in draft["data"]))) if draft["data"] else "")
+        + sec("Context", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">{lines(draft["context"])}</ul>')
               + sec("Open questions", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:15px;color:{BODY};">' + "".join(f"<li>{e(q)}</li>" for q in draft.get("open_questions", [])) + "</ul>")
               + sec("Your decision", f'<p style="margin:8px 0 0 0;font-size:15px;color:{BODY};">Click Review in Kestra. Pick A, B or C and write why in your own words: your reasoning becomes the Decision section of the PRD. Or stop, and say why.</p>'
                     f'<table role="presentation" cellpadding="0" cellspacing="0" style="margin-top:12px;"><tr><td style="background:#6d55d6;border-radius:8px;">'
                     f'<a href="{e(run)}" style="display:inline-block;padding:11px 20px;color:#ffffff;font-size:16px;font-weight:600;text-decoration:none;">Review in Kestra</a></td></tr></table>')
               + sec("Sources", f'<ul style="margin:10px 0 0 0;padding-left:20px;font-size:13px;color:{MUTED};">{srcs}</ul>')
-              + f'<tr><td style="padding:24px 20px 30px 20px;font-size:13px;color:#6b7280;">Drafted by Kestra Product Ops from {len(sources)} sources. Every line cites one. The decision is yours.</td></tr>'
+              + f'<tr><td style="padding:24px 20px 30px 20px;font-size:13px;color:#6b7280;">Drafted by Kestra Product Ops from {len(sources)} sources. Evidence and context cite one each. Requirements, measures and data are suggestions to review. The decision is yours.</td></tr>'
               '</table></td></tr></table></body></html>')
       open("draft.html", "w", encoding="utf-8").write(page)
       Kestra.outputs({"options": options_text, "evidence_lines": len(draft["evidence"]), "dropped": dropped,
@@ -355,8 +400,9 @@ tasks:
           def bullets(items):
               return "\n".join(f"- {i['text']}" + (f' "{i["quote"]}"' if i.get("quote") else "") + cite(i.get("sources")) for i in items) or "- None found."
 
-          used = sorted({s for part in ("evidence", "context", "options") for i in draft.get(part, []) for s in i.get("sources", [])},
-                        key=lambda x: int(x[1:]))
+          used = sorted({s for part in ("evidence", "context", "options", "who") for i in draft.get(part, []) for s in i.get("sources", [])}
+                        | {s for k in ("why_now", "persona") for s in ((draft.get(k) or {}).get("sources") or [])}, key=lambda x: int(x[1:]))
+          persona = draft.get("persona") or {}
           fill = {
               "feature": feature, "product": prod["name"], "owner": owner, "date": today,
               "problem": f"{draft.get('problem', '')}\n\n*Drafted from the one line: \"{os.environ['PROBLEM'].strip().rstrip('.')}\". Rewrite it if it's not how you'd say it.*",
@@ -367,6 +413,12 @@ tasks:
               "success": "\n".join(f"- {m}" for m in draft.get("success_measures", [])) + "\n\n*Suggested by AI. Adjust before merging.*",
               "context": bullets(draft.get("context", [])),
               "questions": "\n".join(f"- {q}" for q in draft.get("open_questions", [])) or "- None.",
+              "why_now": ((draft.get("why_now") or {}).get("text", "") + cite((draft.get("why_now") or {}).get("sources"))) or "To agree.",
+              "who": bullets(draft.get("who", [])),
+              "persona": (f"**{persona.get('name', 'Persona')}.** {persona.get('description', '')}{cite(persona.get('sources'))}" if persona else "*No persona: not enough customer evidence yet.*"),
+              "functional": "\n".join(f"- **{r['id']}** ({r['priority']}) {r['text']}" for r in draft.get("functional_requirements", [])) or "- To write.",
+              "non_functional": "\n".join(f"- **{r['id']}** ({r['category']}) {r['text']}" for r in draft.get("non_functional_requirements", [])) or "- To write.",
+              "data": "\n".join(f"- **{d['text']}**" + (f". {d['why']}" if d.get("why") else "") for d in draft.get("data", [])) or "- To agree.",
               "sources": "\n".join(f"- **{i}** {sources[i]['label']}: {sources[i]['text'][:200]}" + (f" ([link]({sources[i]['url']}))" if sources[i].get("url") else "")
                                    for i in used) or "- None.",
           }

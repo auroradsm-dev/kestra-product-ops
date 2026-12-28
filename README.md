@@ -20,7 +20,7 @@ I make the decisions. AI helps me build and learn. Every decision, with the opti
 **Product**
 
 * **Market Watch, weekly.** Competitor pages and App Store listings, compared with last week. Each real change is labelled (pricing, feature, positioning, hiring), with one line on what it means for my product and a quote to prove it.
-* **PRD Evidence Pack, on demand.** I give it a feature and a one line problem. It gathers the evidence it already has, drafts the problem, two or three options, success measures and open questions, and emails me the draft. Every line cites a source. I pick the option and write why, and the PRD opens as a pull request in the product's repo, with a readable copy published as a Google Doc. The Monday report lists every PRD and its status. See the first ones for [one app](https://github.com/auroradsm-dev/mypettravel/tree/main/docs/prd) and [the other](https://github.com/auroradsm-dev/geekasong/tree/main/docs/prd).
+* **PRD Evidence Pack, on demand.** I give it a feature and a one line problem. It gathers the evidence it already has, drafts the problem, why now, who it affects with a persona, two or three options, functional and non functional requirements, success measures, the data to track and open questions, and emails me the draft. Every line about the problem and the evidence cites a source; requirements and data are suggestions I review. I pick the option and write why, and the PRD opens as a pull request in the product's repo, with a readable copy published as a Google Doc. The Monday report lists every PRD and its status. See the first ones for [one app](https://github.com/auroradsm-dev/mypettravel/tree/main/docs/prd) and [the other](https://github.com/auroradsm-dev/geekasong/tree/main/docs/prd).
 * **Ticket triage into Jira.** Customer feedback, support tickets and Voice of the Customer notes go in. AI labels each one (bug, feature request, question, noise) with a quote from the customer, code checks the quote, and Jira gets a Bug or a Story, or a comment on the open ticket it duplicates. Feature requests are grouped into themes. When a theme reaches 3 requests, I get an email with every customer's words and decide: start a PRD, or not now with a reason.
 * **Weekly Product report, every Monday.** One email: what needs my decision (with approve buttons), health with incident impact, a Now, Next, Later roadmap board from GitHub issues, competitor moves, triage (new bugs, themes close to a PRD, technical debt), every PRD and its status, risks and parked decisions, and what the AI cost me. Each one is also saved as a PDF in Google Drive.
 
@@ -145,6 +145,7 @@ DECISIONS.md          every decision, in my own words
 * **039:** Change Watch compares the rule, not the website around it
 * **040:** page copies moved from the KV Store to Postgres
 * **041:** ticket triage into Jira, with themes
+* **043:** fuller PRDs: who it affects, persona, requirements, data to track
 * **042:** themes ask for a PRD, incidents become Jira bugs
 * **032:** watching the APIs I depend on, in two layers
 * **033:** the product workflows are a kit

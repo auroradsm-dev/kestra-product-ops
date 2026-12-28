@@ -432,3 +432,16 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Guardrails:** Jira being down never blocks an alert or a decision. Bugs from incidents stay open after recovery until I know why it happened.
 
 **Deciding with the evidence in front of me:** Kestra's review dialog only shows the buttons. So the question also arrives as an email with every customer's words and the Jira link, the same pattern as the PRD draft.
+
+## 043: PRDs that engineers and designers can build from
+
+**Context:** the PRD draft covered the problem, evidence and options. That's enough for me to decide, not for anyone to build. Every company PRD I've worked with also says who it's for, what it must do and how we'll know it worked.
+
+**Decision:**
+- The draft now adds: why now, who it affects, a persona, functional requirements (must, should, could), non functional requirements, and the data to track.
+- Why now, who it affects and the persona must cite sources like the evidence. No customer source, no persona: the PRD says so instead of making one up.
+- Requirements hold whichever option I pick, so they come before my decision is final and I trim them after. Non functional targets say "target to agree" unless a source gives a number.
+- Suggested data names the events and metrics behind each success measure, and the baseline to record before launch.
+
+**Why:** a PRD that stops at the decision hands the hard thinking to whoever builds it. The AI does the first draft, I still own every line before it merges.
+
