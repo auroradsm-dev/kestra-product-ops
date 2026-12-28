@@ -35,3 +35,16 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_happened_at ON events (happened_at);
 GRANT INSERT, SELECT ON events TO monitor_app;
 GRANT USAGE ON SEQUENCE events_id_seq TO monitor_app;
+
+-- One row per new or changed version, so this is also the history of every watched page.
+CREATE TABLE IF NOT EXISTS page_snapshots (
+  id          bigserial PRIMARY KEY,
+  fetched_at  timestamptz NOT NULL DEFAULT now(),
+  watcher_id  text NOT NULL,
+  url         text NOT NULL,
+  hash        text NOT NULL,
+  content     text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS page_snapshots_latest ON page_snapshots (watcher_id, fetched_at DESC);
+GRANT INSERT, SELECT ON page_snapshots TO monitor_app;
+GRANT USAGE ON SEQUENCE page_snapshots_id_seq TO monitor_app;

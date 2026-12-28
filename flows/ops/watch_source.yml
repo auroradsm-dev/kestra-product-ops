@@ -7,16 +7,6 @@ inputs:
     type: JSON
 
 tasks:
-  - id: previous
-    type: io.kestra.plugin.core.kv.Get
-    key: "watch_{{ inputs.watcher.id }}"
-    errorOnMissing: false
-
-  - id: previous_text
-    type: io.kestra.plugin.core.kv.Get
-    key: "watch_text_{{ inputs.watcher.id }}"
-    errorOnMissing: false
-
   - id: fetch
     type: io.kestra.plugin.scripts.python.Script
     taskRunner:
@@ -28,12 +18,10 @@ tasks:
     env:
       URL: "{{ inputs.watcher.url }}"
       ID: "{{ inputs.watcher.id }}"
-      PREVIOUS: "{{ outputs.previous.value ?? '' }}"
       APP: "{{ inputs.watcher.app ?? '' }}"
       DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
       EXECUTION_ID: "{{ execution.id }}"
     inputFiles:
-      previous.txt: "{{ outputs.previous_text.value ?? '' }}"
       events.py: "{{ read('lib/events.py') }}"
     outputFiles:
       - current.txt
@@ -45,12 +33,26 @@ tasks:
 
       url = os.environ["URL"]
       wid = os.environ["ID"]
-      previous_hash = os.environ.get("PREVIOUS", "")
-      previous_text = open("previous.txt", encoding="utf-8").read()
+      import psycopg
+
+      def db():
+          return psycopg.connect(host="kestra_postgres", dbname="monitor", user="monitor_app",
+                                 password=os.environ["DB_PASSWORD"], connect_timeout=10)
+
+      # The last saved copy of this page lives in Postgres (decision 040), not the KV Store.
+      with db() as conn:
+          row = conn.execute("SELECT hash, content FROM page_snapshots WHERE watcher_id = %s "
+                             "ORDER BY fetched_at DESC LIMIT 1", (wid,)).fetchone()
+      previous_hash, previous_text = row if row else ("", "")
       removed, added = [], []
 
       def finish(status, digest, text, message, save_hash, save_text, notify):
           open("current.txt", "w", encoding="utf-8").write(text)
+          if save_hash and digest:
+              with db() as conn:
+                  conn.execute("INSERT INTO page_snapshots (watcher_id, url, hash, content) VALUES (%s, %s, %s, %s)",
+                               (wid, url, digest, text))
+              print(f"Saved a copy of the page ({len(text)} characters)")
           if status in ("changed", "unreachable"):
               from events import record
               record([{"app": os.environ.get("APP"), "source": "change_watch", "kind": f"page_{status}",
@@ -269,20 +271,6 @@ tasks:
       json.dump({"summary": summary, "edits": kept}, open("proposal.json", "w"), ensure_ascii=False)
       print(verdict)
       Kestra.outputs({"message": (message + "\n\n" + verdict)[:3800], "has_edits": bool(kept)})
-
-  - id: remember
-    type: io.kestra.plugin.core.kv.Set
-    runIf: "{{ outputs.fetch.vars.save_hash }}"
-    key: "watch_{{ inputs.watcher.id }}"
-    value: "{{ outputs.fetch.vars.hash }}"
-    overwrite: true
-
-  - id: remember_text
-    type: io.kestra.plugin.core.kv.Set
-    runIf: "{{ outputs.fetch.vars.save_text }}"
-    key: "watch_text_{{ inputs.watcher.id }}"
-    value: "{{ read(outputs.fetch.outputFiles['current.txt']) }}"
-    overwrite: true
 
   - id: tell_me
     type: io.kestra.plugin.core.http.Request

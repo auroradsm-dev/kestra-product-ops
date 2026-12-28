@@ -395,3 +395,9 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Decision:** Change Watch now ignores site chrome (menus, log in links, language pickers, banners) on every page it watches. For the EU country list, it reads EUR-Lex's text only version of the regulation instead of the full EUR-Lex page.
 
 **Why:** the EU country list was flagged as changed 6 times in 14 days, and the AI was called 3 times, for a regulation that didn't change. The diffs showed EUR-Lex's own menus ("Log in", "My recent searches", the language list) moving around. False alarms cost money and teach me to ignore the real ones.
+
+## 040: Change Watch keeps its page copies in Postgres, not the KV Store
+
+**Decision:** the last saved copy of each watched page now lives in a page_snapshots table in the monitor database. A new row is added only when a page is new or changed.
+
+**Why:** "No saved text to compare yet" kept coming back every other day, even after 039. The saved copy in the KV Store was empty, and I couldn't see why from the UI. Without the old text there is no before and after, so the AI can't quote what changed. In Postgres I can see exactly what was saved and when, and it doubles as a history of every rule page I watch.
