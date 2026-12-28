@@ -430,3 +430,5 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Why:** customer signals and system signals should end up in one backlog, and the step from "people keep asking" to "we write a PRD" should be my call, made with the evidence in front of me. The Monday report shows a waiting theme decision next to rule changes.
 
 **Guardrails:** Jira being down never blocks an alert or a decision. Bugs from incidents stay open after recovery until I know why it happened.
+
+**Deciding with the evidence in front of me:** Kestra's review dialog only shows the buttons. So the question also arrives as an email with every customer's words and the Jira link, the same pattern as the PRD draft.

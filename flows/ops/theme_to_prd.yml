@@ -25,29 +25,83 @@ tasks:
     commentRequired: ON_DENY
     denyBehavior: SUCCEED
     onWait:
-      - id: log_waiting
+      # Everything I need to decide goes in an email: the review dialog in Kestra only has the buttons.
+      - id: brief
         type: io.kestra.plugin.scripts.python.Script
         taskRunner:
           type: io.kestra.plugin.scripts.runner.docker.Docker
           networkMode: kestra-ai_default
         containerImage: python:3.13-slim
         beforeCommands:
-          - pip install -q "psycopg[binary]"
+          - pip install -q pyyaml kestra "psycopg[binary]"
         env:
           APP: "{{ inputs.product }}"
           THEME: "{{ inputs.theme }}"
           REQUESTS: "{{ inputs.requests }}"
           URL: "{{ inputs.story_url }}"
+          KESTRA_URL: "https://ops.geekasong.com/ui/main/executions/aurora.ops/theme_to_prd/{{ execution.id }}"
           DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
           EXECUTION_ID: "{{ execution.id }}"
         inputFiles:
+          pm.yml: "{{ read('pm.yml') }}"
           events.py: "{{ read('lib/events.py') }}"
+        outputFiles:
+          - brief.html
         script: |
-          import os
+          import html, os, psycopg, yaml
+          from kestra import Kestra
           from events import record
-          record([{"app": os.environ["APP"], "source": "triage", "kind": "awaiting_approval",
-                   "subject": os.environ["THEME"].replace("-", " "), "url": os.environ["URL"] or None,
-                   "detail": f"{os.environ['REQUESTS']} customers asked for this."}])
+
+          e = os.environ
+          pm = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+          product = next((p["name"] for p in pm.get("products", []) if p["id"] == e["APP"]), e["APP"])
+          theme = e["THEME"].replace("-", " ")
+          with psycopg.connect(host="kestra_postgres", dbname="monitor", user="monitor_app",
+                               password=e["DB_PASSWORD"], connect_timeout=10) as conn:
+              rows = conn.execute("SELECT happened_at, detail, url FROM events WHERE source = 'triage' AND app = %s "
+                                  "AND kind = 'ticket_feature_request' AND subject = %s ORDER BY happened_at",
+                                  (e["APP"], e["THEME"])).fetchall()
+          record([{"app": e["APP"], "source": "triage", "kind": "awaiting_approval", "subject": theme,
+                   "url": e["URL"] or None, "detail": f"{len(rows) or e['REQUESTS']} customers asked for this."}])
+
+          ink, muted, accent = "#1f2430", "#5b6170", "#6d55d6"
+          quotes = "".join(
+              f'<tr><td style="padding:12px 0;border-bottom:1px solid #eceff3;">'
+              f'<div style="font-size:16px;line-height:1.5;color:{ink};">&ldquo;{html.escape(d or "")}&rdquo;</div>'
+              f'<div style="font-size:13px;color:{muted};margin-top:4px;">{at:%d %b %Y}</div></td></tr>' for at, d, u in rows)
+          story = (f'<a href="{html.escape(e["URL"])}" style="color:{accent};">Open the Jira story</a>' if e["URL"] else "")
+          page = f"""<!DOCTYPE html><html><body style="margin:0;padding:0;background:#f4f5f7;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px;">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#ffffff;border-radius:10px;">
+          <tr><td style="padding:28px 28px 8px 28px;font-family:Arial,Helvetica,sans-serif;">
+          <div style="font-size:13px;color:{muted};">{html.escape(product)}. Ticket triage</div>
+          <div style="font-size:24px;font-weight:700;color:{ink};margin-top:6px;">Theme ready for a PRD: {html.escape(theme)}</div>
+          <p style="font-size:16px;line-height:1.55;color:{ink};margin:14px 0 0 0;">{len(rows) or e['REQUESTS']} customers asked for this.
+          Here are their own words, with personal details removed.</p>
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:8px;">{quotes}</table>
+          <p style="font-size:15px;line-height:1.55;color:{ink};margin:18px 0 0 0;"><b>Start a PRD</b> runs the PRD Evidence Pack:
+          it drafts the problem, evidence (these requests included) and 2 or 3 options, then emails them to you.<br>
+          <b>Not now</b> asks for a reason, and it goes on the Jira story.</p>
+          <p style="margin:22px 0 6px 0;"><a href="{e['KESTRA_URL']}" style="background:{accent};color:#ffffff;text-decoration:none;
+          padding:12px 20px;border-radius:6px;font-size:15px;font-weight:700;display:inline-block;">Decide in Kestra</a>
+          &nbsp;&nbsp;{story}</p></td></tr>
+          <tr><td style="padding:16px 28px 24px 28px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:{muted};">
+          Sent by Kestra Product Ops. In Kestra, click Review to decide.</td></tr></table></td></tr></table></body></html>"""
+          open("brief.html", "w", encoding="utf-8").write(page)
+          first = (rows[0][1] if rows else "")[:140]
+          Kestra.outputs({"subject": f"Theme ready for a PRD: {theme} ({product})", "first_quote": first})
+
+      - id: email_brief
+        type: io.kestra.plugin.notifications.mail.MailSend
+        host: smtp.gmail.com
+        port: 465
+        transportStrategy: SMTPS
+        username: "{{ secret('REPORT_SENDER') }}"
+        password: "{{ secret('REPORT_SMTP_PASSWORD') }}"
+        from: "Kestra Product Ops <{{ secret('REPORT_SENDER') }}>"
+        to: "{{ secret('REPORT_TO') }}"
+        subject: "{{ outputs.brief.vars.subject }}"
+        htmlTextContent: "{{ read(outputs.brief.outputFiles['brief.html']) }}"
 
       - id: ask_me
         type: io.kestra.plugin.core.http.Request
@@ -57,7 +111,7 @@ tasks:
           Title: "Theme ready for a PRD: {{ inputs.theme | replace({'-': ' '}) }}"
           Tags: "bulb"
           Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/theme_to_prd/{{ execution.id }}"
-        body: "{{ inputs.requests }} customers asked for this in {{ inputs.product }}. Tap, then Review: start a PRD, or not now with a reason."
+        body: "{{ inputs.requests }} customers asked, for example: \"{{ outputs.brief.vars.first_quote }}\" Details are in your email."
 
     onApprove:
       - id: start_prd
