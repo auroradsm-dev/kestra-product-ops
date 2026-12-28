@@ -418,3 +418,15 @@ in one morning: the South African department was renamed, and the EU replaced it
 - Sample tickets only for now: my products have no real users yet, and the README says so.
 
 **How:** Kestra's AI plugin with Gemini for the labels (structured JSON output), Kestra's Jira plugin to search and create tickets. Jira Cloud free, under the project's own Google account. Next: when a theme reaches 3, the Approval task asks me whether to start a PRD, and alerts from the health check become tickets too.
+
+## 042: Themes ask for a PRD, incidents become Jira bugs
+
+**Decision:**
+- When a feature theme reaches 3 requests, Kestra asks me with the Approval task: start a PRD, or not now. Not now needs a reason, and it goes on the Jira story so I can see later why I said no.
+- An approved theme starts the PRD Evidence Pack, and the customers' own words are now evidence the PRD can cite.
+- Health check incidents open a Jira bug, labelled our side or third party. Reminders and recoveries become comments on that bug.
+- The same check breaking 3 times in 14 days opens a technical debt task. One outage is bad luck, three is a pattern.
+
+**Why:** customer signals and system signals should end up in one backlog, and the step from "people keep asking" to "we write a PRD" should be my call, made with the evidence in front of me. The Monday report shows a waiting theme decision next to rule changes.
+
+**Guardrails:** Jira being down never blocks an alert or a decision. Bugs from incidents stay open after recovery until I know why it happened.

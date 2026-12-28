@@ -4,7 +4,7 @@ description: >-
   Ticket triage. One piece of customer feedback, a support ticket or a Voice of the Customer note goes in.
   AI labels it (bug, feature request, question, noise) and spots duplicates of open Jira tickets. Code checks the label
   against the ticket's own words. Then Jira gets a new Bug or Story, or a comment on the ticket it duplicates.
-  Feature requests are grouped into themes (decision 041).
+  Feature requests are grouped into themes, and a theme with enough requests asks me whether to start a PRD (decisions 041, 042).
 
 inputs:
   - id: product
@@ -236,6 +236,7 @@ tasks:
       THEME: "{{ outputs.check.vars.theme }}"
       SUMMARY: "{{ outputs.check.vars.summary }}"
       URL: "{{ outputs.create_issue.url ?? outputs.add_comment.vars.url ?? '' }}"
+      TEXT: "{{ outputs.prepare.vars.text }}"
       TOKENS_IN: "{{ outputs.classify.tokenUsage.inputTokenCount ?? 0 }}"
       TOKENS_OUT: "{{ outputs.classify.tokenUsage.outputTokenCount ?? 0 }}"
       NTFY_TOPIC: "{{ secret('NTFY_TOPIC') }}"
@@ -253,7 +254,7 @@ tasks:
       e = os.environ
       record([
           {"app": e["PRODUCT"], "source": "triage", "kind": f"ticket_{e['CATEGORY']}",
-           "subject": e["THEME"] or e["SUMMARY"], "detail": f"{e['ACTION']}: {e['SUMMARY']}", "url": e["URL"] or None},
+           "subject": e["THEME"] or e["SUMMARY"], "detail": e["TEXT"], "url": e["URL"] or None},
           {"app": e["PRODUCT"], "source": "triage", "kind": "ai_call", "subject": "classify",
            "model": "gemini-3.5-flash-lite", "tokens_in": int(e["TOKENS_IN"]), "tokens_out": int(e["TOKENS_OUT"])},
       ])
@@ -267,15 +268,25 @@ tasks:
                                          (e["PRODUCT"], e["THEME"])).fetchone()[0]
           print(f"Theme '{e['THEME']}': {theme_count} request(s)")
 
-      ping = None
       if e["CATEGORY"] == "bug" and e["SEVERITY"] == cfg.get("notify_severity", "high"):
-          ping = (f"Urgent bug: {e['PRODUCT']}", e["SUMMARY"])
-      elif theme_count == int(cfg.get("theme_threshold", 3)):
-          ping = (f"Theme ready for a PRD: {e['THEME']}", f"{theme_count} customers asked for this in {e['PRODUCT']}.")
-      if ping:
-          requests.post(f"https://ntfy.sh/{e['NTFY_TOPIC']}", data=ping[1].encode("utf-8"), timeout=15,
-                        headers={"Title": ping[0], "Tags": "inbox_tray", **({"Click": e["URL"]} if e["URL"] else {})})
-      Kestra.outputs({"theme_count": theme_count})
+          requests.post(f"https://ntfy.sh/{e['NTFY_TOPIC']}", data=e["SUMMARY"].encode("utf-8"), timeout=15,
+                        headers={"Title": f"Urgent bug: {e['PRODUCT']}", "Tags": "beetle", **({"Click": e["URL"]} if e["URL"] else {})})
+      # Exactly at the threshold, so a theme asks once, not on every request after it.
+      theme_ready = theme_count == int(cfg.get("theme_threshold", 3))
+      Kestra.outputs({"theme_count": theme_count, "theme_ready": theme_ready})
+
+  # A theme with enough requests asks me, through the Approval task, whether it deserves a PRD.
+  - id: ask_about_prd
+    type: io.kestra.plugin.core.flow.Subflow
+    runIf: "{{ outputs.record.vars.theme_ready }}"
+    namespace: aurora.ops
+    flowId: theme_to_prd
+    wait: false
+    inputs:
+      product: "{{ inputs.product }}"
+      theme: "{{ outputs.check.vars.theme }}"
+      requests: "{{ outputs.record.vars.theme_count }}"
+      story_url: "{{ outputs.create_issue.url ?? outputs.add_comment.vars.url ?? '' }}"
 
 outputs:
   - id: action

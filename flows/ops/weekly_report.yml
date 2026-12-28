@@ -93,7 +93,7 @@ tasks:
       events = q("SELECT happened_at, app, source, kind, subject, detail, url, model, tokens_in, tokens_out "
                  "FROM events WHERE happened_at > now() - interval '7 days' AND coalesce(subject, '') NOT LIKE 'test\\_%%' "
                  "ORDER BY happened_at")
-      pending = q("SELECT e.app, e.subject, e.url, e.execution_id, e.happened_at FROM events e "
+      pending = q("SELECT e.app, e.subject, e.url, e.execution_id, e.happened_at, e.source, e.detail FROM events e "
                   "WHERE e.kind = 'awaiting_approval' AND NOT EXISTS (SELECT 1 FROM events d "
                   "WHERE d.execution_id = e.execution_id AND d.kind IN ('approved', 'rejected')) ORDER BY e.happened_at")
       prd_rows = {}
@@ -131,8 +131,13 @@ tasks:
 
       # ---------------- decisions ----------------
       decisions = []   # (product, title, text, button_label, button_url, link_label, link_url)
-      for app, subject, url, exec_id, at in pending:
+      for app, subject, url, exec_id, at, src, detail in pending:
           p = by_id.get(app) or {"name": "Change Watch", "color": "#6b7280"}
+          if src == "triage":
+              decisions.append((p, f"Theme ready for a PRD: {subject}",
+                                f"{detail or 'Customers keep asking for this.'} Waiting since {when(at)}.",
+                                "Decide in Kestra", f"{KESTRA}/aurora.ops/theme_to_prd/{exec_id}", "Open the Jira story", url))
+              continue
           decisions.append((p, f"Rule change waiting for approval: {subject}",
                             f"Change Watch found a change on an official page and the AI proposes an edit. Waiting since {when(at)}.",
                             "Review and approve", f"{KESTRA}/aurora.ops/propose_rule_change/{exec_id}", "Read the source", url))

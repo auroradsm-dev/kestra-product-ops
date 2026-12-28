@@ -80,12 +80,15 @@ tasks:
                   for check, n, reason in cur.fetchall():
                       add("incident", f"{check} failed {n} time(s) in 30 days. Last reason: {reason}", "Health checks, incidents")
               cur.execute("SELECT happened_at, source, kind, subject, detail, url FROM events WHERE app = %s "
-                          "AND happened_at > now() - interval '90 days' AND kind IN ('competitor_move', 'page_changed', 'approved', 'rejected', 'pr_opened') "
+                          "AND happened_at > now() - interval '90 days' AND kind IN ('competitor_move', 'page_changed', 'approved', 'rejected', 'pr_opened', 'ticket_feature_request', 'ticket_bug') "
                           "AND coalesce(subject, '') NOT LIKE 'test\\_%%' ORDER BY happened_at", (pid,))
               for at, src, kind, subject, detail, url in cur.fetchall():
                   day = at.strftime("%d %b %Y")
                   if kind == "competitor_move":
                       add("competitor_move", f"{subject}: {detail}", f"Market Watch, {day}", url)
+                  elif kind.startswith("ticket_"):
+                      what = "Customer request" if kind == "ticket_feature_request" else "Customer bug report"
+                      add("customer", f"{what} ({subject}): {detail}", f"Ticket triage, {day}", url)
                   elif kind == "page_changed":
                       add("rule_change", f"Watched page {subject} changed.", f"Change Watch, {day}", url)
                   else:

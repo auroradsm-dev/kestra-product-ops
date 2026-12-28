@@ -1,0 +1,122 @@
+id: theme_to_prd
+namespace: aurora.ops
+description: >-
+  Ticket triage, step 2. A feature theme reached the threshold in pm.yml. Kestra asks me, with the Approval task,
+  whether it deserves a PRD. Approve starts the PRD Evidence Pack, with the customers' own words as evidence.
+  Not now needs a reason, which goes on the Jira story (decision 042).
+
+inputs:
+  - id: product
+    type: STRING
+  - id: theme
+    type: STRING
+  - id: requests
+    type: INT
+  - id: story_url
+    type: STRING
+    defaults: ""
+
+tasks:
+  - id: decide
+    type: io.kestra.plugin.core.flow.Approval
+    decisions:
+      approve: Start a PRD
+      deny: Not now
+    commentRequired: ON_DENY
+    denyBehavior: SUCCEED
+    onWait:
+      - id: log_waiting
+        type: io.kestra.plugin.scripts.python.Script
+        taskRunner:
+          type: io.kestra.plugin.scripts.runner.docker.Docker
+          networkMode: kestra-ai_default
+        containerImage: python:3.13-slim
+        beforeCommands:
+          - pip install -q "psycopg[binary]"
+        env:
+          APP: "{{ inputs.product }}"
+          THEME: "{{ inputs.theme }}"
+          REQUESTS: "{{ inputs.requests }}"
+          URL: "{{ inputs.story_url }}"
+          DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+          EXECUTION_ID: "{{ execution.id }}"
+        inputFiles:
+          events.py: "{{ read('lib/events.py') }}"
+        script: |
+          import os
+          from events import record
+          record([{"app": os.environ["APP"], "source": "triage", "kind": "awaiting_approval",
+                   "subject": os.environ["THEME"].replace("-", " "), "url": os.environ["URL"] or None,
+                   "detail": f"{os.environ['REQUESTS']} customers asked for this."}])
+
+      - id: ask_me
+        type: io.kestra.plugin.core.http.Request
+        uri: "https://ntfy.sh/{{ secret('NTFY_TOPIC') }}"
+        method: POST
+        headers:
+          Title: "Theme ready for a PRD: {{ inputs.theme | replace({'-': ' '}) }}"
+          Tags: "bulb"
+          Click: "https://ops.geekasong.com/ui/main/executions/aurora.ops/theme_to_prd/{{ execution.id }}"
+        body: "{{ inputs.requests }} customers asked for this in {{ inputs.product }}. Tap, then Review: start a PRD, or not now with a reason."
+
+    onApprove:
+      - id: start_prd
+        type: io.kestra.plugin.core.flow.Subflow
+        namespace: aurora.ops
+        flowId: prd_evidence_pack
+        wait: false
+        inputs:
+          product: "{{ inputs.product }}"
+          feature: "{{ inputs.theme | replace({'-': ' '}) | capitalize }}"
+          problem: "{{ inputs.requests }} customers asked for {{ inputs.theme | replace({'-': ' '}) }}. Their requests are in Jira: {{ inputs.story_url }}"
+
+      - id: note_approved
+        type: io.kestra.plugin.scripts.python.Script
+        taskRunner:
+          type: io.kestra.plugin.scripts.runner.docker.Docker
+          networkMode: kestra-ai_default
+        containerImage: python:3.13-slim
+        beforeCommands:
+          - pip install -q requests "psycopg[binary]"
+        env:
+          APP: "{{ inputs.product }}"
+          THEME: "{{ inputs.theme }}"
+          URL: "{{ inputs.story_url }}"
+          NOTE: "{{ outputs.decide.comment ?? '' }}"
+          OUTCOME: approved
+          JIRA_USER: "{{ secret('JIRA_USER') }}"
+          JIRA_TOKEN: "{{ secret('JIRA_API_TOKEN') }}"
+          DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+          EXECUTION_ID: "{{ execution.id }}"
+        inputFiles:
+          events.py: "{{ read('lib/events.py') }}"
+          jira_lib.py: "{{ read('lib/jira_lib.py') }}"
+        script: |
+          from jira_lib import note
+          note("PRD started. The PRD Evidence Pack is drafting options from these requests, and I'll pick one.")
+
+    onDeny:
+      - id: note_not_now
+        type: io.kestra.plugin.scripts.python.Script
+        taskRunner:
+          type: io.kestra.plugin.scripts.runner.docker.Docker
+          networkMode: kestra-ai_default
+        containerImage: python:3.13-slim
+        beforeCommands:
+          - pip install -q requests "psycopg[binary]"
+        env:
+          APP: "{{ inputs.product }}"
+          THEME: "{{ inputs.theme }}"
+          URL: "{{ inputs.story_url }}"
+          NOTE: "{{ outputs.decide.comment ?? '' }}"
+          OUTCOME: rejected
+          JIRA_USER: "{{ secret('JIRA_USER') }}"
+          JIRA_TOKEN: "{{ secret('JIRA_API_TOKEN') }}"
+          DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+          EXECUTION_ID: "{{ execution.id }}"
+        inputFiles:
+          events.py: "{{ read('lib/events.py') }}"
+          jira_lib.py: "{{ read('lib/jira_lib.py') }}"
+        script: |
+          from jira_lib import note
+          note("Not a PRD for now.")

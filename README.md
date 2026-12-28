@@ -135,6 +135,7 @@ DECISIONS.md          every decision, in my own words
 * **039:** Change Watch compares the rule, not the website around it
 * **040:** page copies moved from the KV Store to Postgres
 * **041:** ticket triage into Jira, with themes
+* **042:** themes ask for a PRD, incidents become Jira bugs
 * **032:** watching the APIs I depend on, in two layers
 * **033:** the product workflows are a kit
 * **034:** the Weekly Product report, and the six designs I threw away

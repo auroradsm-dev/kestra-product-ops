@@ -1,7 +1,7 @@
 id: health_check
 namespace: aurora.ops
 description: >-
-  Runs the checks in the catalog through check_endpoint, one at a time (decision 009), plus certificate expiry. Our own checks run hourly, third party ones every 6 hours. Alerts on change, not on every run: one ping when an incident opens, one when it recovers, a reminder after 24 hours (decision 038).
+  Runs the checks in the catalog through check_endpoint, one at a time (decision 009), plus certificate expiry. Our own checks run hourly, third party ones every 6 hours. Alerts on change, not on every run: one ping when an incident opens, one when it recovers, a reminder after 24 hours (decision 038). Incidents also open Jira bugs, and repeats become technical debt (decision 042).
 
 inputs:
   - id: scope
@@ -111,12 +111,17 @@ tasks:
       DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
       NTFY_TOPIC: "{{ secret('NTFY_TOPIC') }}"
       EXECUTION_URL: "https://ops.geekasong.com/ui/main/executions/aurora.ops/health_check/{{ execution.id }}"
+      JIRA_USER: "{{ secret('JIRA_USER') }}"
+      JIRA_TOKEN: "{{ secret('JIRA_API_TOKEN') }}"
     inputFiles:
       catalog.yml: "{{ read('catalog.yml') }}"
+      pm.yml: "{{ read('pm.yml') }}"
       events.py: "{{ read('lib/events.py') }}"
+      jira_lib.py: "{{ read('lib/jira_lib.py') }}"
     script: |
       import datetime as dt, os, psycopg, requests, yaml
       from events import record
+      import jira_lib
 
       THIRD_PARTY_RUNS = 2       # a supplier must fail this many runs in a row before it's an incident
       SLOW_RUNS = 2              # a slow (but working) response must repeat before it's an incident
@@ -138,9 +143,16 @@ tasks:
               "SELECT DISTINCT ON (app, subject) app, subject, kind, happened_at FROM events "
               "WHERE source = 'health' AND kind IN ('incident_opened', 'incident_reminder', 'incident_resolved') "
               "ORDER BY app, subject, happened_at DESC").fetchall()
-          opened_at = dict(((a, s), t) for a, s, t in conn.execute(
-              "SELECT DISTINCT ON (app, subject) app, subject, happened_at FROM events "
-              "WHERE source = 'health' AND kind = 'incident_opened' ORDER BY app, subject, happened_at DESC").fetchall())
+          opened = {(a, s): (t, u) for a, s, t, u in conn.execute(
+              "SELECT DISTINCT ON (app, subject) app, subject, happened_at, url FROM events "
+              "WHERE source = 'health' AND kind = 'incident_opened' ORDER BY app, subject, happened_at DESC").fetchall()}
+          recent_incidents = {(a, s): n for a, s, n in conn.execute(
+              "SELECT app, subject, count(*) FROM events WHERE source = 'health' AND kind = 'incident_opened' "
+              "AND happened_at > now() - interval '14 days' GROUP BY app, subject").fetchall()}
+          recent_debt = {(a, s) for a, s in conn.execute(
+              "SELECT app, subject FROM events WHERE source = 'health' AND kind = 'tech_debt_ticket' "
+              "AND happened_at > now() - interval '30 days'").fetchall()}
+      opened_at = {k: v[0] for k, v in opened.items()}
       open_now = {(a, s): (k, t) for a, s, k, t in latest if k != "incident_resolved"}
 
       def is_incident(app, check, reason):
@@ -152,6 +164,10 @@ tasks:
       def hours(t):
           return max(1, round((now - t).total_seconds() / 3600))
 
+      # Incidents also land in Jira (pm.yml triage.alerts_to_jira): one bug per incident, updates as comments.
+      tri = (yaml.safe_load(open("pm.yml", encoding="utf-8")) or {}).get("triage") or {}
+      jira = tri.get("jira") if tri.get("alerts_to_jira") else None
+
       alerts, events = [], []
       for app, check, ok, reason in this_run:
           key = (app, check)
@@ -160,6 +176,8 @@ tasks:
               if key in open_now:
                   since = opened_at.get(key, open_now[key][1])
                   alerts.append((f"Recovered: {app} {check}", f"Back to normal after about {hours(since)} h.", "white_check_mark", "default"))
+                  if jira:
+                      jira_lib.comment(opened.get(key, (None, ""))[1], f"Recovered after about {hours(since)} h. Close this bug once you know why it happened.")
                   events.append({"app": app, "source": "health", "kind": "incident_resolved", "subject": check, "detail": f"after about {hours(since)} h"})
               continue
           if key in open_now:
@@ -167,11 +185,31 @@ tasks:
               if now - last_alert >= REMIND_AFTER:
                   since = opened_at.get(key, last_alert)
                   alerts.append((f"Still broken: {app} {check}", f"{reason}. Broken for about {hours(since)} h ({who}).", "hourglass", "default"))
+                  if jira:
+                      jira_lib.comment(opened.get(key, (None, ""))[1], f"Still broken after about {hours(since)} h: {reason}")
                   events.append({"app": app, "source": "health", "kind": "incident_reminder", "subject": check, "detail": reason})
               continue
           if is_incident(app, check, reason):
               alerts.append((f"Broken: {app} {check}", f"{reason} ({who}).", "rotating_light", "high"))
-              events.append({"app": app, "source": "health", "kind": "incident_opened", "subject": check, "detail": reason})
+              url = ""
+              if jira:
+                  side = "third-party" if key in third else "our-side"
+                  url = jira_lib.create(jira["url"], jira["project"], jira["bug_type_id"],
+                                        f"{check} broken: {reason}"[:120],
+                                        f"Opened by the health check.\n\nWhat failed: {reason}\nWhose side: {who}\n"
+                                        f"First seen: {now:%d %b %Y %H:%M} UTC\nRun: {os.environ['EXECUTION_URL']}",
+                                        ["alert", app, side], "Medium" if key in third else "High")
+                  # The same check breaking again and again is technical debt, not bad luck.
+                  n = recent_incidents.get(key, 0) + 1
+                  if n >= int(tri.get("tech_debt_after", 3)) and key not in recent_debt:
+                      debt = jira_lib.create(jira["url"], jira["project"], jira.get("task_type_id") or jira["bug_type_id"],
+                                             f"Recurring incidents: {app} {check} broke {n} times in 14 days",
+                                             f"Not one outage but a pattern. Latest: {reason}\nWhose side: {who}\n"
+                                             "Fix the cause, or change the check if it's measuring the wrong thing.",
+                                             ["tech-debt", app, "alert"], "Medium")
+                      if debt:
+                          events.append({"app": app, "source": "health", "kind": "tech_debt_ticket", "subject": check, "url": debt})
+              events.append({"app": app, "source": "health", "kind": "incident_opened", "subject": check, "detail": reason, "url": url or None})
           else:
               print(f"Not an incident yet: {app} {check} ({reason}). Waiting to see if it repeats.")
 

@@ -135,5 +135,8 @@ triage:
     project: KPO
     bug_type_id: "10006"     # Jira work type IDs: Project settings, Work types, or the API (see README)
     story_type_id: "10007"
+    task_type_id: "10004"    # used for technical debt from recurring incidents
   theme_threshold: 3         # requests on one theme before Kestra asks whether to start a PRD
   notify_severity: high      # bugs at this severity ping my phone
+  alerts_to_jira: true       # health check incidents become Jira bugs, recurring ones become technical debt
+  tech_debt_after: 3         # incidents on the same check within 14 days before it's technical debt
