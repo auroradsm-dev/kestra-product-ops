@@ -1,0 +1,286 @@
+id: triage_ticket
+namespace: aurora.ops
+description: >-
+  Ticket triage. One piece of customer feedback, a support ticket or a Voice of the Customer note goes in.
+  AI labels it (bug, feature request, question, noise) and spots duplicates of open Jira tickets. Code checks the label
+  against the ticket's own words. Then Jira gets a new Bug or Story, or a comment on the ticket it duplicates.
+  Feature requests are grouped into themes (decision 041).
+
+inputs:
+  - id: product
+    type: STRING
+    description: Product id from pm.yml, for example geekasong.
+  - id: source
+    type: SELECT
+    values: [feedback, support, voc, sample]
+    defaults: feedback
+  - id: text
+    type: STRING
+    description: The ticket, as the customer wrote it.
+
+tasks:
+  # Personal details never reach the AI or Jira.
+  - id: prepare
+    type: io.kestra.plugin.scripts.python.Script
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q pyyaml kestra
+    env:
+      PRODUCT: "{{ inputs.product }}"
+      TEXT: "{{ inputs.text }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+    script: |
+      import os, re, yaml
+      from kestra import Kestra
+
+      pm = yaml.safe_load(open("pm.yml", encoding="utf-8"))
+      products = {p["id"]: p["name"] for p in pm.get("products", [])}
+      product = os.environ["PRODUCT"].strip().lower()
+      if product not in products:
+          raise SystemExit(f"Unknown product '{product}'. Use one of: {', '.join(products)}")
+      text = os.environ["TEXT"].strip()
+      text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.-]+", "[email removed]", text)
+      text = re.sub(r"\+?\d[\d ()-]{7,}\d", "[phone removed]", text)
+      print(text)
+      Kestra.outputs({"text": text, "product_name": products[product]})
+
+  - id: open_tickets
+    type: io.kestra.plugin.jira.issues.Get
+    description: Open triage tickets for this product, so the AI can spot duplicates.
+    baseUrl: "{{ yaml(read('pm.yml')).triage.jira.url }}"
+    username: "{{ secret('JIRA_USER') }}"
+    password: "{{ secret('JIRA_API_TOKEN') }}"
+    fetchType: FETCH
+    maxResults: 100
+    fields: [summary, labels]
+    jql: >-
+      project = {{ yaml(read('pm.yml')).triage.jira.project }} AND statusCategory != Done
+      AND labels = triage AND labels = "{{ inputs.product }}" ORDER BY created DESC
+
+  - id: classify
+    type: io.kestra.plugin.ai.completion.ChatCompletion
+    provider:
+      type: io.kestra.plugin.ai.provider.GoogleGemini
+      apiKey: "{{ secret('GEMINI_API_KEY') }}"
+      modelName: gemini-3.5-flash-lite
+    # Avoid a schema field called "type": it clashes with the schema keyword and Gemini rejects the request.
+    configuration:
+      responseFormat:
+        type: JSON
+        jsonSchema:
+          type: object
+          properties:
+            category:
+              type: string
+              enum: [bug, feature_request, question, noise]
+            severity:
+              type: string
+              enum: [high, medium, low]
+            summary:
+              type: string
+            quote:
+              type: string
+            theme:
+              type: string
+            duplicate_of:
+              type: string
+          required: [category, severity, summary, quote, theme, duplicate_of]
+    messages:
+      - type: SYSTEM
+        content: |
+          You triage customer tickets for a product team. Product: {{ outputs.prepare.vars.product_name }}.
+          category: bug (something is broken or wrong), feature_request (asks for something new),
+          question (asks how something works), noise (spam, tests, nothing to act on).
+          severity: high if users can't use the product or could be harmed by wrong information, medium if a feature is wrong, low otherwise.
+          summary: at most 12 words, written like a Jira ticket title.
+          quote: copy the sentence from the ticket that justifies the category, word for word.
+          theme: for feature_request only, a 1 to 3 word lowercase name for the underlying need, reused across similar requests
+          (for example "reverse songs", "more origin countries"). Empty for other categories.
+          duplicate_of: the key of an open ticket below that is clearly the same problem or request, otherwise empty.
+          Open tickets:
+          {% for r in (outputs.open_tickets.rows ?? []) %}- {{ r.key ?? r.id }}: {{ r.fields.summary }} [{{ (r.fields.labels ?? []) | join(', ') }}]
+          {% else %}(none)
+          {% endfor %}
+      - type: USER
+        content: "Ticket: {{ outputs.prepare.vars.text }}"
+
+  # No quote, no label: the AI must point at the customer's own words.
+  - id: check
+    type: io.kestra.plugin.scripts.python.Script
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q pyyaml kestra
+    env:
+      TEXT: "{{ outputs.prepare.vars.text }}"
+      AI: "{{ outputs.classify.jsonOutput | toJson }}"
+      OPEN: "{{ (outputs.open_tickets.rows ?? []) | toJson }}"
+      PRODUCT: "{{ inputs.product }}"
+      SOURCE: "{{ inputs.source }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+    script: |
+      import json, os, re, yaml
+      from kestra import Kestra
+
+      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))["triage"]
+      text, ai = os.environ["TEXT"], json.loads(os.environ["AI"])
+      open_rows = json.loads(os.environ["OPEN"])
+      open_keys = {(r.get("key") or str(r.get("id"))) for r in open_rows}
+
+      def norm(s):
+          return re.sub(r"\s+", " ", s or "").strip().lower().strip(" .!?\"'")
+
+      category = ai.get("category", "")
+      if category not in ("bug", "feature_request", "question", "noise"):
+          raise SystemExit(f"Unknown category from AI: {category}")
+      quote_ok = bool(norm(ai.get("quote"))) and norm(ai.get("quote")) in norm(text)
+      if not quote_ok and category in ("bug", "feature_request"):
+          print(f"Quote not found in the ticket, so the label isn't trusted: {ai.get('quote')!r}. Logged for me to read, nothing created.")
+          category = "question"
+      severity = ai.get("severity") if ai.get("severity") in ("high", "medium", "low") else "medium"
+      theme = re.sub(r"[^a-z0-9]+", "-", (ai.get("theme") or "").lower()).strip("-")[:40]
+      dup = (ai.get("duplicate_of") or "").strip()
+      if dup and dup not in open_keys:
+          print(f"AI named {dup} as a duplicate but it isn't an open ticket. Ignored.")
+          dup = ""
+
+      # A request on a theme that already has an open Story is added to that Story, even if the AI missed it.
+      if category == "feature_request" and theme and not dup:
+          for r in open_rows:
+              if f"theme-{theme}" in ((r.get("fields") or {}).get("labels") or []):
+                  dup = r.get("key") or str(r.get("id"))
+                  break
+      # Count the request under the theme of the ticket it joins, so similar wording doesn't split a theme.
+      for r in open_rows:
+          if dup and (r.get("key") or str(r.get("id"))) == dup:
+              for label in ((r.get("fields") or {}).get("labels") or []):
+                  if label.startswith("theme-") and category == "feature_request":
+                      theme = label[len("theme-"):]
+      if category in ("bug", "feature_request"):
+          action = "comment" if dup else "create"
+      else:
+          action = "log"
+      summary = (ai.get("summary") or text[:80]).strip().rstrip(".")
+      description = (f"From {os.environ['SOURCE']}, triaged by Kestra.\n\n"
+                     f"Customer's words:\n{text}\n\n"
+                     f"Why it's a {category.replace('_', ' ')}: \"{ai.get('quote')}\"")
+      out = {"action": action, "category": category, "severity": severity, "theme": theme, "duplicate_of": dup,
+             "summary": summary, "description": description, "quote_ok": quote_ok,
+             "issue_type_id": cfg["jira"]["bug_type_id"] if category == "bug" else cfg["jira"]["story_type_id"],
+             "priority": {"high": "High", "medium": "Medium", "low": "Low"}[severity],
+             "group_label": f"theme-{theme}" if (category == "feature_request" and theme) else f"severity-{severity}"}
+      print(json.dumps(out, indent=2))
+      Kestra.outputs(out)
+
+  - id: route
+    type: io.kestra.plugin.core.flow.Switch
+    value: "{{ outputs.check.vars.action }}"
+    cases:
+      create:
+        - id: create_issue
+          type: io.kestra.plugin.jira.issues.Create
+          baseUrl: "{{ yaml(read('pm.yml')).triage.jira.url }}"
+          username: "{{ secret('JIRA_USER') }}"
+          password: "{{ secret('JIRA_API_TOKEN') }}"
+          projectKey: "{{ yaml(read('pm.yml')).triage.jira.project }}"
+          issueTypeId: "{{ outputs.check.vars.issue_type_id }}"
+          priority: "{{ outputs.check.vars.priority }}"
+          summary: "{{ outputs.check.vars.summary }}"
+          description: "{{ outputs.check.vars.description }}"
+          labels:
+            - triage
+            - "{{ inputs.product }}"
+            - "{{ outputs.check.vars.category }}"
+            - "{{ outputs.check.vars.group_label }}"
+      comment:
+        # The plugin's comment task isn't documented clearly, so this uses Jira's REST API directly.
+        - id: add_comment
+          type: io.kestra.plugin.scripts.python.Script
+          containerImage: python:3.13-slim
+          beforeCommands:
+            - pip install -q requests kestra
+          env:
+            BASE: "{{ yaml(read('pm.yml')).triage.jira.url }}"
+            KEY: "{{ outputs.check.vars.duplicate_of }}"
+            JIRA_USER: "{{ secret('JIRA_USER') }}"
+            JIRA_TOKEN: "{{ secret('JIRA_API_TOKEN') }}"
+            BODY: "Another customer reported this ({{ inputs.source }}):\n\n{{ outputs.prepare.vars.text }}"
+          script: |
+            import os, requests
+            from kestra import Kestra
+            r = requests.post(f"{os.environ['BASE']}/rest/api/2/issue/{os.environ['KEY']}/comment", timeout=30,
+                              auth=(os.environ["JIRA_USER"], os.environ["JIRA_TOKEN"]), json={"body": os.environ["BODY"]})
+            r.raise_for_status()
+            url = f"{os.environ['BASE']}/browse/{os.environ['KEY']}"
+            print(f"Added to {url}")
+            Kestra.outputs({"url": url})
+    defaults:
+      - id: log_only
+        type: io.kestra.plugin.core.log.Log
+        message: "{{ outputs.check.vars.category }}: {{ outputs.check.vars.summary }}. Nothing created in Jira."
+
+  - id: record
+    type: io.kestra.plugin.scripts.python.Script
+    taskRunner:
+      type: io.kestra.plugin.scripts.runner.docker.Docker
+      networkMode: kestra-ai_default
+    containerImage: python:3.13-slim
+    beforeCommands:
+      - pip install -q requests pyyaml kestra "psycopg[binary]"
+    env:
+      PRODUCT: "{{ inputs.product }}"
+      ACTION: "{{ outputs.check.vars.action }}"
+      CATEGORY: "{{ outputs.check.vars.category }}"
+      SEVERITY: "{{ outputs.check.vars.severity }}"
+      THEME: "{{ outputs.check.vars.theme }}"
+      SUMMARY: "{{ outputs.check.vars.summary }}"
+      URL: "{{ outputs.create_issue.url ?? outputs.add_comment.vars.url ?? '' }}"
+      TOKENS_IN: "{{ outputs.classify.tokenUsage.inputTokenCount ?? 0 }}"
+      TOKENS_OUT: "{{ outputs.classify.tokenUsage.outputTokenCount ?? 0 }}"
+      NTFY_TOPIC: "{{ secret('NTFY_TOPIC') }}"
+      DB_PASSWORD: "{{ secret('MONITOR_DB_PASSWORD') }}"
+      EXECUTION_ID: "{{ execution.id }}"
+    inputFiles:
+      pm.yml: "{{ read('pm.yml') }}"
+      events.py: "{{ read('lib/events.py') }}"
+    script: |
+      import os, psycopg, requests, yaml
+      from kestra import Kestra
+      from events import record
+
+      cfg = yaml.safe_load(open("pm.yml", encoding="utf-8"))["triage"]
+      e = os.environ
+      record([
+          {"app": e["PRODUCT"], "source": "triage", "kind": f"ticket_{e['CATEGORY']}",
+           "subject": e["THEME"] or e["SUMMARY"], "detail": f"{e['ACTION']}: {e['SUMMARY']}", "url": e["URL"] or None},
+          {"app": e["PRODUCT"], "source": "triage", "kind": "ai_call", "subject": "classify",
+           "model": "gemini-3.5-flash-lite", "tokens_in": int(e["TOKENS_IN"]), "tokens_out": int(e["TOKENS_OUT"])},
+      ])
+
+      theme_count = 0
+      if e["CATEGORY"] == "feature_request" and e["THEME"]:
+          with psycopg.connect(host="kestra_postgres", dbname="monitor", user="monitor_app",
+                               password=e["DB_PASSWORD"], connect_timeout=10) as conn:
+              theme_count = conn.execute("SELECT count(*) FROM events WHERE source = 'triage' AND app = %s "
+                                         "AND kind = 'ticket_feature_request' AND subject = %s",
+                                         (e["PRODUCT"], e["THEME"])).fetchone()[0]
+          print(f"Theme '{e['THEME']}': {theme_count} request(s)")
+
+      ping = None
+      if e["CATEGORY"] == "bug" and e["SEVERITY"] == cfg.get("notify_severity", "high"):
+          ping = (f"Urgent bug: {e['PRODUCT']}", e["SUMMARY"])
+      elif theme_count == int(cfg.get("theme_threshold", 3)):
+          ping = (f"Theme ready for a PRD: {e['THEME']}", f"{theme_count} customers asked for this in {e['PRODUCT']}.")
+      if ping:
+          requests.post(f"https://ntfy.sh/{e['NTFY_TOPIC']}", data=ping[1].encode("utf-8"), timeout=15,
+                        headers={"Title": ping[0], "Tags": "inbox_tray", **({"Click": e["URL"]} if e["URL"] else {})})
+      Kestra.outputs({"theme_count": theme_count})
+
+outputs:
+  - id: action
+    type: STRING
+    value: "{{ outputs.check.vars.action }}"
+  - id: jira_url
+    type: STRING
+    value: "{{ outputs.create_issue.url ?? outputs.add_comment.vars.url ?? '' }}"

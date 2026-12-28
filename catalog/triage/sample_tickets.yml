@@ -1,0 +1,46 @@
+# Realistic sample tickets to demo triage end to end. Clearly test data: these products have no real users yet.
+- product: geekasong
+  source: feedback
+  text: "The year game said Bohemian Rhapsody came out in 2011. That's wrong, it's from 1975. Love the game otherwise!"
+- product: geekasong
+  source: support
+  text: "We tried to play at my birthday party. The second phone entered the room code and just stayed on 'connecting' forever. Tried 3 times. Nobody could join so we gave up."
+- product: geekasong
+  source: feedback
+  text: "Idea: a mode where the song plays backwards and you have to guess it. That would be hilarious with friends."
+- product: geekasong
+  source: voc
+  text: "Could you add a reversed song challenge? Like the TikTok trend where you sing it backwards."
+- product: geekasong
+  source: feedback
+  text: "Please add a 'play it backwards' round!! My kids would love it."
+- product: geekasong
+  source: support
+  text: "How many players can join one room at the same time?"
+- product: geekasong
+  source: feedback
+  text: "Buy 10k followers cheap now!!! visit the link in my profile"
+- product: geekasong
+  source: support
+  text: "My friend couldn't join my game with the code, it kept loading and loading. Is the server down?"
+- product: geekasong
+  source: feedback
+  text: "Would be great to import my own Spotify playlists for the quiz."
+- product: mypetravel
+  source: support
+  text: "The calendar told me I could fly 14 days after the rabies shot, but the vet says it's 21 days. Almost booked the wrong flight!"
+- product: mypetravel
+  source: feedback
+  text: "Love it but I'm flying from the US to France with my dog. Any plans to support other countries than South Africa?"
+- product: mypetravel
+  source: voc
+  text: "Can you add Australia to EU? We're moving to Portugal with our cat next year."
+- product: mypetravel
+  source: support
+  text: "Do I need a titer test to bring my dog to France?"
+- product: mypetravel
+  source: support
+  text: "Hi, I'm jane.doe@example.com, call me on +27 82 555 1234. The PDF export of my travel plan is completely blank."
+- product: mypetravel
+  source: feedback
+  text: "Please support travelling from the UK too, my sister wants to use it."

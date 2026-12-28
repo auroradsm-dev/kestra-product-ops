@@ -401,3 +401,20 @@ in one morning: the South African department was renamed, and the EU replaced it
 **Decision:** the last saved copy of each watched page now lives in a page_snapshots table in the monitor database. A new row is added only when a page is new or changed.
 
 **Why:** "No saved text to compare yet" kept coming back every other day, even after 039. The saved copy in the KV Store was empty, and I couldn't see why from the UI. Without the old text there is no before and after, so the AI can't quote what changed. In Postgres I can see exactly what was saved and when, and it doubles as a history of every rule page I watch.
+
+## 041: Ticket triage into Jira, with themes
+
+**Decision:** customer feedback, support tickets and Voice of the Customer notes go through one triage flow. AI labels each ticket as a bug, a feature request, a question or noise, with a quote from the ticket. Code checks the quote. Bugs and feature requests become Jira tickets, or a comment on the open ticket they duplicate. Questions and noise are logged, not ticketed.
+
+**Why:**
+- Every signal should end up in one backlog, labelled the same way, with the customer's own words attached.
+- Not every request deserves a PRD. Requests are grouped into themes (Jira labels theme-...), and only a theme that reaches 3 requests is worth a PRD conversation.
+- Duplicates become comments, so one problem stays one ticket with a count of who hit it.
+
+**Guardrails:**
+- No quote, no ticket. If the AI's quote isn't in the ticket, the label isn't trusted and nothing is created.
+- A duplicate must be a real open ticket, and code checks that the AI didn't invent a key.
+- Emails and phone numbers are removed before the AI or Jira sees anything.
+- Sample tickets only for now: my products have no real users yet, and the README says so.
+
+**How:** Kestra's AI plugin with Gemini for the labels (structured JSON output), Kestra's Jira plugin to search and create tickets. Jira Cloud free, under the project's own Google account. Next: when a theme reaches 3, the Approval task asks me whether to start a PRD, and alerts from the health check become tickets too.

@@ -124,3 +124,16 @@ prd:
   # google_drive needs the GDRIVE_CLIENT_ID, GDRIVE_CLIENT_SECRET and GDRIVE_REFRESH_TOKEN secrets. none skips it.
   publish: google_drive
   drive_folder: PRDs
+
+# ---------------- Ticket triage ----------------
+# Customer feedback, support tickets and Voice of the Customer go through triage_ticket:
+# AI labels each one (bug, feature request, question, noise), code checks the label, Jira gets a Bug or a Story,
+# or a comment on the open ticket it duplicates. Feature requests are grouped into themes (Jira labels theme-...).
+triage:
+  jira:
+    url: https://kestraproductreports.atlassian.net
+    project: KPO
+    bug_type_id: "10006"     # Jira work type IDs: Project settings, Work types, or the API (see README)
+    story_type_id: "10007"
+  theme_threshold: 3         # requests on one theme before Kestra asks whether to start a PRD
+  notify_severity: high      # bugs at this severity ping my phone

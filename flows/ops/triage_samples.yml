@@ -1,0 +1,22 @@
+id: triage_samples
+namespace: aurora.ops
+description: >-
+  Demo of ticket triage. Sends the sample tickets in catalog/triage/sample_tickets.yml through triage_ticket,
+  one at a time so duplicates and themes build up in order. Sample data only: the products have no real users yet.
+
+tasks:
+  - id: each_ticket
+    type: io.kestra.plugin.core.flow.Loop
+    values: "{{ yaml(read('triage/sample_tickets.yml')) }}"
+    concurrencyLimit: 1
+    tasks:
+      - id: triage
+        type: io.kestra.plugin.core.flow.Subflow
+        namespace: aurora.ops
+        flowId: triage_ticket
+        wait: true
+        allowFailure: true
+        inputs:
+          product: "{{ fromJson(item.value).product }}"
+          source: sample
+          text: "{{ fromJson(item.value).text }}"
